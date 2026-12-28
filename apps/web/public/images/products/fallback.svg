@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640" width="640" height="640" role="img" aria-label="Product image not available">
+  <rect width="640" height="640" fill="#f8fafc"/>
+  <rect x="150" y="180" width="340" height="300" rx="32" fill="#ffffff" stroke="#cbd5e1" stroke-width="8"/>
+  <path d="M150 260 L320 170 L490 260" fill="none" stroke="#cbd5e1" stroke-width="8" stroke-linejoin="round"/>
+  <rect x="285" y="300" width="70" height="180" rx="10" fill="#e2e8f0"/>
+  <circle cx="320" cy="420" r="54" fill="none" stroke="#cbd5e1" stroke-width="10"/>
+  <path d="M286 420 L354 420 M320 386 L320 454" stroke="#cbd5e1" stroke-width="10" stroke-linecap="round"/>
+  <text x="320" y="560" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-size="30" fill="#94a3b8">No image</text>
+</svg>

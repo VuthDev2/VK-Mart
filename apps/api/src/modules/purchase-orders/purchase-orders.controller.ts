@@ -1,0 +1,16 @@
+import { Controller, Get, Post, Body, Param, UseGuards, Request } from '@nestjs/common';
+import { PurchaseOrdersService } from './purchase-orders.service';
+import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { RolesGuard } from '../../common/guards/roles.guard';
+import { Roles } from '../../common/decorators/roles.decorator';
+
+@Controller('purchase-orders')
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('MANAGER', 'OWNER')
+export class PurchaseOrdersController {
+  constructor(private svc: PurchaseOrdersService) {}
+  @Get() findAll() { return this.svc.findAll(); }
+  @Get(':id') findOne(@Param('id') id: string) { return this.svc.findOne(+id); }
+  @Post() create(@Body() body: any, @Request() req: any) { return this.svc.create(body, req.user.id); }
+  @Post(':id/receive') receive(@Param('id') id: string, @Body() body: any, @Request() req: any) { return this.svc.receive(+id, body, req.user.id); }
+}

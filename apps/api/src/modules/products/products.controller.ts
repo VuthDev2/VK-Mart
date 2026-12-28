@@ -1,0 +1,27 @@
+import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards, UploadedFile, UseInterceptors, BadRequestException } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { ProductsService, MAX_PRODUCT_IMAGE_BYTES, isAllowedProductImage } from './products.service';
+import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { RolesGuard } from '../../common/guards/roles.guard';
+import { Roles } from '../../common/decorators/roles.decorator';
+
+@Controller('products')
+@UseGuards(JwtAuthGuard)
+export class ProductsController {
+  constructor(private svc: ProductsService) {}
+  @Get() findAll(@Query() q: any) { return this.svc.findAll(q); }
+  @Get('low-stock') lowStock() { return this.svc.lowStock(); }
+  @Get('barcode/:bc') byBarcode(@Param('bc') bc: string) { return this.svc.findByBarcode(bc); }
+  @Get(':id') findOne(@Param('id') id: string) { return this.svc.findOne(+id); }
+  @Post() @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') create(@Body() body: any) { return this.svc.create(body); }
+  @Put(':id') @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') update(@Param('id') id: string, @Body() body: any) { return this.svc.update(+id, body); }
+  @Delete(':id') @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') deactivate(@Param('id') id: string) { return this.svc.deactivate(+id); }
+  @Post('import') @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') importCsv(@Body() body: { rows: any[] }) { return this.svc.importCsv(body.rows); }
+  @Post(':id/image')
+  @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER')
+  @UseInterceptors(FileInterceptor('image', {
+    limits: { fileSize: MAX_PRODUCT_IMAGE_BYTES, files: 1 },
+    fileFilter: (_req, file, cb) => cb(isAllowedProductImage(file.mimetype) ? null : new BadRequestException('Image must be a JPG, PNG or WebP file.'), isAllowedProductImage(file.mimetype)),
+  }))
+  uploadImage(@Param('id') id: string, @UploadedFile() file: any) { return this.svc.uploadImage(+id, file); }
+}
