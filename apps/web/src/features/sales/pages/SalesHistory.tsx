@@ -27,12 +27,15 @@ export default function SalesHistory() {
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
 
-  const load = async (targetPage = page, silent = false) => {
+  const load = async (targetPage = page, silent = false, filters?: { receipt?: string; from?: string; to?: string }) => {
     if (!silent) setLoading(true);
     setError('');
+    const qReceipt = filters?.receipt !== undefined ? filters.receipt : receiptQuery;
+    const qFrom = filters?.from !== undefined ? filters.from : from;
+    const qTo = filters?.to !== undefined ? filters.to : to;
     try {
       const [s, st] = await Promise.all([
-        api.get('/sales', { params: { receipt: receiptQuery || undefined, from: from || undefined, to: to || undefined, page: targetPage, limit: PAGE_SIZE } }),
+        api.get('/sales', { params: { receipt: qReceipt || undefined, from: qFrom || undefined, to: qTo || undefined, page: targetPage, limit: PAGE_SIZE } }),
         api.get('/settings'),
       ]);
       const items = s.data.items ?? [];
@@ -72,7 +75,7 @@ export default function SalesHistory() {
             <input type="date" className="input" value={to} onChange={(e) => setTo(e.target.value)} />
           </div>
           <Button onClick={() => load(1)} icon={<Search size={16} />}>{t('Search')}</Button>
-          <Button variant="secondary" onClick={() => { setReceiptQuery(''); setFrom(''); setTo(''); setTimeout(() => load(1), 0); }}>{t('Reset')}</Button>
+          <Button variant="secondary" onClick={() => { setReceiptQuery(''); setFrom(''); setTo(''); load(1, false, { receipt: '', from: '', to: '' }); }}>{t('Reset')}</Button>
         </div>
       </div>
 
@@ -296,7 +299,15 @@ function RefundModal({ sale, onClose, onDone }: { sale: any; onClose: () => void
       </div>
       <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Field label={t('Refund method')} hint={t('How the money goes back to the customer.')}>
-          <select className="input" value={method} onChange={(e) => setMethod(e.target.value)}>
+          <select
+            className="input"
+            value={method}
+            onChange={(e) => {
+              const next = e.target.value;
+              setMethod(next);
+              if (next !== 'CASH') setCurrency('USD');
+            }}
+          >
             <option value="CASH">{t('Cash')}</option>
             <option value="KHQR">KHQR</option>
             <option value="CARD">{t('Card')}</option>

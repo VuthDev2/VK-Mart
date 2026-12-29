@@ -50,8 +50,8 @@ export function ReceiptBody({ receipt, settings }: { receipt: any; settings: any
       </div>
       <div className="my-2.5 border-t border-dashed border-slate-400" />
       <div className="space-y-0.5">
-        {(receipt.payments ?? []).map((p: any) => (
-          <div key={p.id ?? `${p.method}-${p.amount}`} className="flex justify-between">
+        {(receipt.payments ?? []).map((p: any, idx: number) => (
+          <div key={p.id ?? idx} className="flex justify-between">
             <span>{payLabel(p)}</span>
             <span>{p.currency === 'USD' ? usd(p.amount) : khr(p.amount)}</span>
           </div>

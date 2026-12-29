@@ -40,6 +40,13 @@ export class PurchaseOrdersService {
       if (!Number.isFinite(Number(it.cost)) || Number(it.cost) < 0) throw new BadRequestException('Cost must be zero or more');
     }
     const saved = await this.ds.transaction(async (manager) => {
+      const supplierExists = await manager.query('SELECT id FROM suppliers WHERE id = $1', [Number(dto.supplierId)]);
+      if (!supplierExists?.length) throw new BadRequestException('Supplier not found');
+      const productIds: number[] = [...new Set<number>(dto.items.map((it: any) => Number(it.productId)))];
+      const existingProducts = await manager.findBy(Product, productIds.map((id) => ({ id })));
+      if (existingProducts.length !== productIds.length) {
+        throw new BadRequestException('One or more products were not found');
+      }
       const po = manager.create(PurchaseOrder, { supplierId: Number(dto.supplierId), createdById: userId, status: POStatus.OPEN });
       const s = await manager.save(po);
       for (const it of dto.items) {
@@ -54,17 +61,22 @@ export class PurchaseOrdersService {
   }
 
   async receive(id: number, dto: any, userId: number) {
-    const po = await this.findOne(id);
-    if (!po) throw new BadRequestException('Purchase order not found');
-    if (po.status === POStatus.CANCELLED) throw new BadRequestException('Purchase order is cancelled');
-    // dto.items: [{ itemId, qtyReceived }] = total received to date for that line. Empty body receives all remaining.
-    const input = Array.isArray(dto?.items) && dto.items.length > 0
-      ? dto.items
-      : po.items.map((i) => ({ itemId: i.id, qtyReceived: i.qtyOrdered }));
-
+    let inputItems: any[] = [];
     await this.ds.transaction(async (manager) => {
+      const po = await manager.findOne(PurchaseOrder, { where: { id }, lock: { mode: 'pessimistic_write' } });
+      if (!po) throw new BadRequestException('Purchase order not found');
+      if (po.status === POStatus.CANCELLED) throw new BadRequestException('Purchase order is cancelled');
+      if (po.status === POStatus.RECEIVED) throw new BadRequestException('Purchase order is already fully received');
+
+      const poItems = await manager.find(PurchaseItem, { where: { poId: po.id }, lock: { mode: 'pessimistic_write' } });
+      // dto.items: [{ itemId, qtyReceived }] = total received to date for that line. Empty body receives all remaining.
+      const input = Array.isArray(dto?.items) && dto.items.length > 0
+        ? dto.items
+        : poItems.map((i) => ({ itemId: i.id, qtyReceived: i.qtyOrdered }));
+      inputItems = input;
+
       for (const r of input) {
-        const item = po.items.find((i) => i.id === Number(r.itemId));
+        const item = poItems.find((i) => i.id === Number(r.itemId));
         if (!item) continue;
         const target = Math.round(Number(r.qtyReceived ?? 0));
         if (target < 0) throw new BadRequestException('Received quantity cannot be negative');
@@ -85,14 +97,13 @@ export class PurchaseOrdersService {
           productId: item.productId, qtyChange: add, reason: `PO #${po.id} received`, userId,
         }));
       }
-      const fresh = await manager.find(PurchaseItem, { where: { poId: po.id } });
-      const allReceived = fresh.every((i) => i.qtyReceived >= i.qtyOrdered);
-      const anyReceived = fresh.some((i) => i.qtyReceived > 0);
+      const allReceived = poItems.every((i) => i.qtyReceived >= i.qtyOrdered);
+      const anyReceived = poItems.some((i) => i.qtyReceived > 0);
       po.status = allReceived ? POStatus.RECEIVED : (anyReceived ? POStatus.PARTIAL : POStatus.OPEN);
       await manager.save(PurchaseOrder, { id: po.id, status: po.status });
     });
 
-    await this.audit.log(userId, 'PO_RECEIVED', `purchase-order:${po.id}`, null, { items: input });
+    await this.audit.log(userId, 'PO_RECEIVED', `purchase-order:${id}`, null, { items: inputItems });
     return this.findOne(id);
   }
 }

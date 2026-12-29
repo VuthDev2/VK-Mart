@@ -1,9 +1,10 @@
 import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, DataSource } from 'typeorm';
+import { EntityManager, Repository, DataSource } from 'typeorm';
 import { Sale, SaleItem, Payment, SaleStatus } from './entities/sale.entity';
 import { Product } from '../products/entities/product.entity';
 import { StockMovement } from '../stock/entities/stock-movement.entity';
+import { Shift, ShiftStatus } from '../shifts/entities/shift.entity';
 import { SettingsService } from '../settings/settings.service';
 import { PricingService } from './pricing.service';
 import { AuditService } from '../audit/audit.service';
@@ -36,10 +37,15 @@ export class SalesService {
       .leftJoinAndSelect('s.cashier', 'c')
       .orderBy('s.createdAt', 'DESC');
     if (filters?.shiftId) qb.andWhere('s.shiftId = :sh', { sh: filters.shiftId });
-    if (filters?.from) qb.andWhere('s.createdAt >= :f', { f: new Date(filters.from) });
+    if (filters?.from) {
+      const f = new Date(filters.from);
+      if (Number.isNaN(f.getTime())) throw new BadRequestException('Invalid "from" date');
+      qb.andWhere('s.createdAt >= :f', { f });
+    }
     if (filters?.to) {
       const to = new Date(filters.to);
-      if (filters.to.length <= 10) to.setHours(23, 59, 59, 999);
+      if (Number.isNaN(to.getTime())) throw new BadRequestException('Invalid "to" date');
+      if (String(filters.to).length <= 10) to.setHours(23, 59, 59, 999);
       qb.andWhere('s.createdAt <= :t', { t: to });
     }
     if (filters?.cashierId) qb.andWhere('s.cashierId = :c', { c: filters.cashierId });
@@ -79,10 +85,17 @@ export class SalesService {
   }
 
   async create(dto: any, user: { id: number; role: string }) {
-    // Idempotency: a retried request returns the original sale.
+    // Idempotency: a retried request returns the original sale for the same cashier.
     if (dto.idempotencyKey) {
       const existing = await this.saleRepo.findOne({ where: { idempotencyKey: dto.idempotencyKey }, relations: ['items', 'payments', 'cashier'] });
-      if (existing) { this.stripUser(existing); return existing; }
+      if (existing) {
+        const ownerId = existing.cashierId ?? existing.cashier?.id;
+        if (ownerId !== undefined && ownerId !== user.id) {
+          throw new ForbiddenException('Idempotency key belongs to another user');
+        }
+        this.stripUser(existing);
+        return existing;
+      }
     }
 
     if (!Array.isArray(dto.items) || dto.items.length === 0) throw new BadRequestException('Cart is empty');
@@ -102,7 +115,8 @@ export class SalesService {
       if (!Number.isInteger(qty) || qty <= 0) throw new BadRequestException(`Invalid quantity for ${it.name ?? 'item'}`);
       const prod = it.productId ? productMap.get(Number(it.productId)) : null;
       if (!prod || !prod.active) throw new BadRequestException(`Product is not available: ${it.name ?? it.productId}`);
-      merged.set(prod.id, { product: prod, qty: Math.min(9999, qty) });
+      const prev = merged.get(prod.id);
+      merged.set(prod.id, { product: prod, qty: Math.min(9999, (prev?.qty ?? 0) + qty) });
     }
     if (merged.size === 0) throw new BadRequestException('Cart is empty');
 
@@ -136,10 +150,11 @@ export class SalesService {
     });
 
     // Payments: validate that the tender covers the total.
-    if (!Array.isArray(dto.payments) || dto.payments.length === 0) throw new BadRequestException('A payment is required');
+    const rawPayments = Array.isArray(dto.payments) ? dto.payments : [];
+    if (totals.totalUsdCents > 0 && rawPayments.length === 0) throw new BadRequestException('A payment is required');
     let paidUsdCents = 0;
     const payments: { method: string; currency: string; amount: number }[] = [];
-    for (const p of dto.payments) {
+    for (const p of rawPayments) {
       const method = String(p.method ?? '').toUpperCase();
       const currency = String(p.currency ?? 'USD').toUpperCase();
       const amount = Math.round(Number(p.amount ?? 0));
@@ -149,14 +164,32 @@ export class SalesService {
       payments.push({ method, currency, amount });
       paidUsdCents += this.pricing.toUsdCents(amount, currency, exchangeRate);
     }
-    if (payments.length === 0) throw new BadRequestException('Payment amount is required');
+    if (totals.totalUsdCents > 0 && payments.length === 0) throw new BadRequestException('Payment amount is required');
     if (paidUsdCents < totals.totalUsdCents) throw new BadRequestException('Payment is less than the total');
 
-    const changeUsd = paidUsdCents - totals.totalUsdCents;
-    const changeKhr = this.pricing.changeKhr(changeUsd, exchangeRate);
-    const receiptNo = await this.genReceiptNo();
+    const hasCash = payments.some((p) => p.method === 'CASH');
+    const changeUsd = hasCash ? Math.max(0, paidUsdCents - totals.totalUsdCents) : 0;
+    const changeKhr = changeUsd > 0 ? this.pricing.changeKhr(changeUsd, exchangeRate) : 0;
 
+    let receiptNo = '';
     const savedSale = await this.ds.transaction(async (manager) => {
+      if (dto.idempotencyKey) {
+        const dup = await manager.findOne(Sale, { where: { idempotencyKey: dto.idempotencyKey } });
+        if (dup) {
+          if (dup.cashierId !== user.id) throw new ForbiddenException('Idempotency key belongs to another user');
+          return dup;
+        }
+      }
+
+      const shift = await manager.findOne(Shift, { where: { id: dto.shiftId } });
+      if (!shift || shift.status !== ShiftStatus.OPEN) {
+        throw new BadRequestException('Shift is not open');
+      }
+      if (shift.userId !== user.id && !['MANAGER', 'OWNER'].includes(user.role)) {
+        throw new ForbiddenException('You can only record sales on your own shift');
+      }
+
+      receiptNo = await this.genReceiptNo(manager);
       const sale = manager.create(Sale, {
         receiptNo,
         shiftId: dto.shiftId,
@@ -219,17 +252,19 @@ export class SalesService {
   }
 
   async voidSale(id: number, user: { id: number; role: string }, reason: string) {
-    const sale = await this.findOne(id);
-    if (!sale) throw new BadRequestException('Sale not found');
-    if (sale.status === SaleStatus.VOIDED) throw new BadRequestException('Sale is already voided');
     if (!reason) throw new BadRequestException('A void reason is required');
     return this.ds.transaction(async (manager) => {
+      const sale = await manager.findOne(Sale, { where: { id }, lock: { mode: 'pessimistic_write' } });
+      if (!sale) throw new BadRequestException('Sale not found');
+      if (sale.status === SaleStatus.VOIDED) throw new BadRequestException('Sale is already voided');
+      if (sale.status === SaleStatus.REFUNDED) throw new BadRequestException('A refunded sale cannot be voided');
+      const items = await manager.find(SaleItem, { where: { saleId: sale.id } });
       const oldStatus = sale.status;
       sale.status = SaleStatus.VOIDED;
       await manager.save(sale);
-      for (const it of sale.items) {
+      for (const it of items) {
         if (it.productId) {
-          const prod = await manager.findOne(Product, { where: { id: it.productId } });
+          const prod = await manager.findOne(Product, { where: { id: it.productId }, lock: { mode: 'pessimistic_write' } });
           if (prod) {
             const restore = it.qty - it.refundedQty;
             if (restore > 0) {
@@ -251,12 +286,22 @@ export class SalesService {
     if (s.cashier) { delete (s.cashier as any).passwordHash; delete (s.cashier as any).pin; }
   }
 
-  private async genReceiptNo(): Promise<string> {
+  private async genReceiptNo(manager?: EntityManager): Promise<string> {
     const today = new Date();
     const y = today.getFullYear();
     const m = String(today.getMonth() + 1).padStart(2, '0');
     const d = String(today.getDate()).padStart(2, '0');
     const prefix = `RP-${y}${m}${d}-`;
+    if (manager && typeof manager.query === 'function') {
+      await manager.query('SELECT pg_advisory_xact_lock(982451)');
+      const rows = await manager.query(
+        'SELECT receipt_no FROM sales WHERE receipt_no LIKE $1 ORDER BY id DESC LIMIT 1',
+        [`${prefix}%`],
+      );
+      const last = rows?.[0]?.receipt_no as string | undefined;
+      const seq = last ? (parseInt(last.slice(prefix.length), 10) || 0) + 1 : 1;
+      return `${prefix}${String(seq).padStart(4, '0')}`;
+    }
     const count = await this.saleRepo.createQueryBuilder('s').where('s.receiptNo LIKE :p', { p: `${prefix}%` }).getCount();
     return `${prefix}${String(count + 1).padStart(4, '0')}`;
   }

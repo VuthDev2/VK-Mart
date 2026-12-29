@@ -27,7 +27,7 @@ export class SalePaymentDto {
   currency: string;
 
   @IsInt()
-  @Min(1)
+  @Min(0)
   amount: number;
 }
 
@@ -56,14 +56,13 @@ export class CreateSaleDto {
   items: SaleItemDto[];
 
   @IsArray()
-  @ArrayMinSize(1)
   @ValidateNested({ each: true })
   @Type(() => SalePaymentDto)
   payments: SalePaymentDto[];
 
   @IsOptional()
   @IsString()
-  @MaxLength(80)
+  @MaxLength(64)
   idempotencyKey?: string;
 }
 

@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Sale, PaymentMethod, Currency } from '../sales/entities/sale.entity';
@@ -24,8 +24,13 @@ export class ReportsService {
         if (p.method === PaymentMethod.CASH) {
           if (p.currency === Currency.USD) totalsByMethod.CASH.USD += p.amount;
           else totalsByMethod.CASH.KHR += p.amount;
-        } else if (p.method === PaymentMethod.KHQR) totalsByMethod.KHQR += sale.total;
-        else if (p.method === PaymentMethod.CARD) totalsByMethod.CARD += sale.total;
+        } else if (p.method === PaymentMethod.KHQR) {
+          const rate = parseFloat(sale.exchangeRate as any) || 4100;
+          totalsByMethod.KHQR += p.currency === Currency.USD ? p.amount : Math.round((p.amount / rate) * 100);
+        } else if (p.method === PaymentMethod.CARD) {
+          const rate = parseFloat(sale.exchangeRate as any) || 4100;
+          totalsByMethod.CARD += p.currency === Currency.USD ? p.amount : Math.round((p.amount / rate) * 100);
+        }
       }
     }
     return { salesCount: count, revenue, totalSales: revenue, tax, discount, itemsSold, totalsByMethod };
@@ -38,10 +43,21 @@ export class ReportsService {
     return { shift, ...this.summarize(rows), xReport: true };
   }
 
+  private parseDateRange(from?: string, to?: string): { f: Date; t: Date } {
+    const today = new Date();
+    const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    const fStr = from && from.trim() ? from.trim() : todayStr;
+    const tStr = to && to.trim() ? to.trim() : fStr;
+    const f = new Date(`${fStr}T00:00:00`);
+    const t = new Date(`${tStr}T23:59:59.999`);
+    if (Number.isNaN(f.getTime()) || Number.isNaN(t.getTime())) {
+      throw new BadRequestException('Invalid date format. Expected YYYY-MM-DD');
+    }
+    return { f, t };
+  }
+
   async z(date?: string) {
-    const day = date ? new Date(`${date}T00:00:00`) : new Date();
-    const start = new Date(day); start.setHours(0, 0, 0, 0);
-    const end = new Date(day); end.setHours(23, 59, 59, 999);
+    const { f: start, t: end } = this.parseDateRange(date, date);
     const rows = await this.sales.createQueryBuilder('s')
       .leftJoinAndSelect('s.payments', 'p')
       .leftJoinAndSelect('s.items', 'i')
@@ -56,9 +72,8 @@ export class ReportsService {
     };
   }
 
-  async salesByDate(from: string, to: string) {
-    const f = new Date(`${from}T00:00:00`);
-    const t = new Date(`${to}T23:59:59.999`);
+  async salesByDate(from?: string, to?: string) {
+    const { f, t } = this.parseDateRange(from, to);
     return this.sales.createQueryBuilder('s')
       .leftJoinAndSelect('s.payments', 'p').leftJoinAndSelect('s.items', 'i')
       .where('s.createdAt BETWEEN :f AND :t', { f, t })
@@ -66,9 +81,8 @@ export class ReportsService {
       .getMany();
   }
 
-  async salesByProduct(from: string, to: string) {
-    const f = new Date(`${from}T00:00:00`);
-    const t = new Date(`${to}T23:59:59.999`);
+  async salesByProduct(from?: string, to?: string) {
+    const { f, t } = this.parseDateRange(from, to);
     const rows = await this.sales.createQueryBuilder('s')
       .leftJoin('s.items', 'i')
       .select('i.name', 'name')
@@ -83,9 +97,8 @@ export class ReportsService {
     return rows.map((r) => ({ name: r.name, productId: Number(r.productId), qty: Number(r.qty), revenue: Number(r.revenue) }));
   }
 
-  async salesByCashier(from: string, to: string) {
-    const f = new Date(`${from}T00:00:00`);
-    const t = new Date(`${to}T23:59:59.999`);
+  async salesByCashier(from?: string, to?: string) {
+    const { f, t } = this.parseDateRange(from, to);
     const rows = await this.sales.createQueryBuilder('s')
       .select('s.cashierId', 'cashierId')
       .addSelect('COUNT(s.id)', 'count')
@@ -99,18 +112,23 @@ export class ReportsService {
     return rows.map((r) => ({ cashierId: Number(r.cashierId), name: userMap.get(Number(r.cashierId)) ?? `User #${r.cashierId}`, count: Number(r.count), revenue: Number(r.revenue) }));
   }
 
-  async dailySeries(from: string, to: string) {
-    const f = new Date(`${from}T00:00:00`);
-    const t = new Date(`${to}T23:59:59.999`);
+  async dailySeries(from?: string, to?: string) {
+    const { f, t } = this.parseDateRange(from, to);
     const rows = await this.sales.createQueryBuilder('s')
-      .select(`to_char(s.createdAt, 'YYYY-MM-DD')`, 'date')
-      .addSelect('SUM(s.total)', 'revenue')
-      .addSelect('COUNT(*)', 'orders')
+      .select(['s.createdAt', 's.total'])
       .where('s.createdAt BETWEEN :f AND :t', { f, t })
       .andWhere('s.status != :v', { v: 'VOIDED' })
-      .groupBy(`to_char(s.createdAt, 'YYYY-MM-DD')`)
-      .orderBy('date', 'ASC')
-      .getRawMany();
-    return rows.map((r) => ({ date: r.date, revenue: Number(r.revenue), orders: Number(r.orders) }));
+      .orderBy('s.createdAt', 'ASC')
+      .getMany();
+    const map = new Map<string, { revenue: number; orders: number }>();
+    for (const s of rows) {
+      const d = s.createdAt;
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const cur = map.get(key) ?? { revenue: 0, orders: 0 };
+      cur.revenue += s.total;
+      cur.orders += 1;
+      map.set(key, cur);
+    }
+    return [...map.entries()].map(([date, v]) => ({ date, revenue: v.revenue, orders: v.orders }));
   }
 }

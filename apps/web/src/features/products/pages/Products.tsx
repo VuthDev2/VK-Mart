@@ -74,7 +74,10 @@ export default function Products() {
     if (!IMAGE_TYPES.includes(file.type)) { setFormError(t('Image must be a JPG, PNG or WebP file.')); return; }
     if (file.size > MAX_IMAGE_BYTES) { setFormError(t('Image must be 2 MB or smaller.')); return; }
     setFormError(''); setImageFile(file); setRemoveImage(false);
-    setImagePreview(URL.createObjectURL(file));
+    setImagePreview((prev) => {
+      if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+      return URL.createObjectURL(file);
+    });
   };
 
   const clearImage = () => { setImageFile(null); setImagePreview(null); setRemoveImage(true); };

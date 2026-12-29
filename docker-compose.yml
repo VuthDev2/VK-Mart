@@ -4,6 +4,7 @@ services:
     environment:
       POSTGRES_USER: macos
       POSTGRES_PASSWORD: ''
+      POSTGRES_HOST_AUTH_METHOD: trust
       POSTGRES_DB: retailpoint
     ports:
       - '5432:5432'

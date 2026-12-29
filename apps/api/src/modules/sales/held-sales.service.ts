@@ -22,12 +22,27 @@ export class HeldSalesService {
     const products = ids.length ? await this.prodRepo.findBy({ id: In(ids) }) : [];
     const map = new Map(products.map((p) => [p.id, p]));
 
-    const items: HeldSaleItem[] = [];
+    const merged = new Map<number, HeldSaleItem>();
     for (const it of dto.items) {
       const prod = map.get(Number(it.productId));
-      if (!prod) throw new BadRequestException(`Product is not available: ${it.name ?? it.productId}`);
+      if (!prod || !prod.active) throw new BadRequestException(`Product is not available: ${it.name ?? it.productId}`);
       const qty = Math.max(1, Math.min(9999, Math.round(Number(it.qty) || 1)));
-      items.push({ productId: prod.id, name: prod.name, price: prod.price, qty });
+      const prev = merged.get(prod.id);
+      merged.set(prod.id, {
+        productId: prod.id,
+        name: prod.name,
+        price: prod.price,
+        qty: Math.min(9999, (prev?.qty ?? 0) + qty),
+      });
+    }
+    const items = [...merged.values()];
+    const subtotal = items.reduce((sum, i) => sum + i.price * i.qty, 0);
+    const discount = Math.max(0, Math.round(Number(dto.discount ?? 0)));
+    if (discount > 0 && !['MANAGER', 'OWNER'].includes(user.role)) {
+      throw new ForbiddenException('Only a manager or owner can apply a discount');
+    }
+    if (discount > subtotal) {
+      throw new BadRequestException('Discount cannot exceed the subtotal');
     }
 
     const held = this.heldRepo.create({
@@ -35,7 +50,7 @@ export class HeldSalesService {
       cashierId: user.id,
       customerId: dto.customerId ?? null,
       label: dto.label?.trim() ? dto.label.trim() : null,
-      discount: Math.max(0, Math.round(Number(dto.discount ?? 0))),
+      discount,
       items,
     });
     return this.heldRepo.save(held);

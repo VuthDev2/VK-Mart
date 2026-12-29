@@ -24,18 +24,22 @@ async function refreshAccessToken(): Promise<string | null> {
   }
 }
 
+const PUBLIC_AUTH_PATHS = ['/auth/login', '/auth/login-pin', '/auth/refresh', '/auth/logout'];
+
 api.interceptors.response.use(
   (r) => r,
   async (err) => {
     const original = err.config;
-    const isAuthCall = typeof original?.url === 'string' && original.url.includes('/auth/');
+    const url = typeof original?.url === 'string' ? original.url : '';
+    const isAuthCall = PUBLIC_AUTH_PATHS.some((p) => url.includes(p));
     if (err.response?.status !== 401 || !original || original._retry || isAuthCall) {
       return Promise.reject(err);
     }
     original._retry = true;
-    refreshing = refreshing ?? refreshAccessToken();
-    const token = await refreshing;
-    refreshing = null;
+    const current = refreshing ?? refreshAccessToken();
+    refreshing = current;
+    const token = await current;
+    if (refreshing === current) refreshing = null;
     if (token) {
       original.headers = { ...original.headers, Authorization: `Bearer ${token}` };
       return api(original);

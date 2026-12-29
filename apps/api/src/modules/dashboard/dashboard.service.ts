@@ -38,23 +38,27 @@ export class DashboardService {
     const avgOrder = orders ? Math.round(revenue / orders) : 0;
     const productsSold = todaySales.reduce((sum, s) => sum + (s.items ?? []).reduce((a, i) => a + i.qty, 0), 0);
 
-    // Sales chart for the last 7 days.
+    // Sales chart for the last 7 days (bucketed in server local time to match start/end bounds).
     const from = new Date(start); from.setDate(from.getDate() - 6);
-    const chartRaw = await own(this.sales.createQueryBuilder('s')
-      .select(`to_char(s.createdAt, 'YYYY-MM-DD')`, 'date')
-      .addSelect('COALESCE(SUM(s.total), 0)', 'revenue')
-      .addSelect('COUNT(*)', 'orders')
+    const chartRows = await own(this.sales.createQueryBuilder('s')
+      .select(['s.createdAt', 's.total'])
       .where('s.createdAt >= :from', { from })
-      .andWhere('s.status != :voided', { voided: SaleStatus.VOIDED })
-      .groupBy(`to_char(s.createdAt, 'YYYY-MM-DD')`))
-      .getRawMany();
-    const chartMap = new Map(chartRaw.map((r) => [r.date, r]));
+      .andWhere('s.status != :voided', { voided: SaleStatus.VOIDED }))
+      .getMany();
+    const chartMap = new Map<string, { revenue: number; orders: number }>();
+    for (const s of chartRows) {
+      const key = dateKey(s.createdAt);
+      const cur = chartMap.get(key) ?? { revenue: 0, orders: 0 };
+      cur.revenue += s.total;
+      cur.orders += 1;
+      chartMap.set(key, cur);
+    }
     const salesChart = [];
     for (let i = 0; i < 7; i++) {
       const d = new Date(from); d.setDate(from.getDate() + i);
       const key = dateKey(d);
-      const row: any = chartMap.get(key);
-      salesChart.push({ date: key, label: d.toLocaleDateString('en-US', { weekday: 'short' }), revenue: Number(row?.revenue ?? 0), orders: Number(row?.orders ?? 0) });
+      const row = chartMap.get(key);
+      salesChart.push({ date: key, label: d.toLocaleDateString('en-US', { weekday: 'short' }), revenue: row?.revenue ?? 0, orders: row?.orders ?? 0 });
     }
 
     const recent = await this.sales.find({
@@ -87,7 +91,7 @@ export class DashboardService {
     const mixRaw = await own(this.sales.createQueryBuilder('s')
       .innerJoin('s.payments', 'p')
       .select('p.method', 'method')
-      .addSelect('SUM(p.amount)', 'amount')
+      .addSelect(`SUM(CASE WHEN p.currency = 'USD' THEN p.amount ELSE ROUND((p.amount::numeric / NULLIF("s"."exchange_rate"::numeric, 0)) * 100) END)`, 'amount')
       .where('s.createdAt >= :from', { from: start })
       .andWhere('s.createdAt <= :end', { end })
       .andWhere('s.status != :voided', { voided: SaleStatus.VOIDED })

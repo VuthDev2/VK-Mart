@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, UseGuards } from '@nestjs/common';
 import { CouponsService } from './coupons.service';
 import { CreateCouponDto, UpdateCouponDto, ValidateCouponDto } from './dto/coupon.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
@@ -33,14 +33,14 @@ export class CouponsController {
   @Patch(':id')
   @UseGuards(RolesGuard)
   @Roles('MANAGER', 'OWNER')
-  update(@Param('id') id: string, @Body() body: UpdateCouponDto) {
-    return this.svc.update(+id, body);
+  update(@Param('id', ParseIntPipe) id: number, @Body() body: UpdateCouponDto) {
+    return this.svc.update(id, body);
   }
 
   @Delete(':id')
   @UseGuards(RolesGuard)
   @Roles('MANAGER', 'OWNER')
-  remove(@Param('id') id: string) {
-    return this.svc.remove(+id);
+  remove(@Param('id', ParseIntPipe) id: number) {
+    return this.svc.remove(id);
   }
 }

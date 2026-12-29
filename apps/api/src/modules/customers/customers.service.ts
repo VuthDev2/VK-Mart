@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Customer } from './entities/customer.entity';
@@ -16,6 +16,11 @@ export class CustomersService {
   }
   findOne(id: number) { return this.repo.findOne({ where: { id } }); }
   create(dto: any) { return this.repo.save(this.repo.create(dto)); }
-  update(id: number, dto: any) { return this.repo.save(Object.assign(new Customer(), { id }, dto)); }
+  async update(id: number, dto: any) {
+    const existing = await this.repo.findOne({ where: { id } });
+    if (!existing) throw new NotFoundException('Customer not found');
+    Object.assign(existing, dto);
+    return this.repo.save(existing);
+  }
   history(id: number) { return this.sales.find({ where: { customerId: id }, order: { createdAt: 'DESC' }, relations: ['items', 'payments'] }); }
 }

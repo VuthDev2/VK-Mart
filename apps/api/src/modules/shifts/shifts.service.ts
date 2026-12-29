@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Shift, ShiftStatus } from './entities/shift.entity';
@@ -32,10 +32,18 @@ export class ShiftsService {
   }
 
   async open(userId: number, dto: any) {
-    const existing = await this.findOpen(userId);
-    if (existing) return existing;
-    const s = this.repo.create({ userId, openingCashUsd: dto.openingCashUsd ?? 0, openingCashKhr: dto.openingCashKhr ?? 0, status: ShiftStatus.OPEN });
-    return this.repo.save(s);
+    return this.repo.manager.transaction(async (manager) => {
+      await manager.query('SELECT pg_advisory_xact_lock($1)', [100000 + userId]);
+      const existing = await manager.findOne(Shift, { where: { userId, status: ShiftStatus.OPEN } });
+      if (existing) return existing;
+      const s = manager.create(Shift, {
+        userId,
+        openingCashUsd: dto.openingCashUsd ?? 0,
+        openingCashKhr: dto.openingCashKhr ?? 0,
+        status: ShiftStatus.OPEN,
+      });
+      return manager.save(Shift, s);
+    });
   }
 
   /** Expected cash in the drawer: opening cash + cash sale portions - refunds. */
@@ -80,8 +88,9 @@ export class ShiftsService {
 
   async close(id: number, dto: any, user: any) {
     const s = await this.repo.findOne({ where: { id } });
-    if (!s) return null;
+    if (!s) throw new NotFoundException('Shift not found');
     this.assertAccess(s, user);
+    if (s.status === ShiftStatus.CLOSED) throw new BadRequestException('Shift is already closed');
     const { expectedUsd, expectedKhr } = await this.expectedCash(s);
 
     s.closedAt = new Date();
@@ -114,8 +123,13 @@ export class ShiftsService {
         if (p.method === PaymentMethod.CASH) {
           if (p.currency === Currency.USD) totalsByMethod.CASH.USD += p.amount;
           else totalsByMethod.CASH.KHR += p.amount;
-        } else if (p.method === PaymentMethod.KHQR) totalsByMethod.KHQR += sale.total;
-        else if (p.method === PaymentMethod.CARD) totalsByMethod.CARD += sale.total;
+        } else if (p.method === PaymentMethod.KHQR) {
+          const rate = parseFloat(sale.exchangeRate as any) || 4100;
+          totalsByMethod.KHQR += p.currency === Currency.USD ? p.amount : this.toUsdCents(p.amount, p.currency, rate);
+        } else if (p.method === PaymentMethod.CARD) {
+          const rate = parseFloat(sale.exchangeRate as any) || 4100;
+          totalsByMethod.CARD += p.currency === Currency.USD ? p.amount : this.toUsdCents(p.amount, p.currency, rate);
+        }
       }
     }
     const report: any = { shift: s, salesCount: count, totalSales, totalsByMethod };

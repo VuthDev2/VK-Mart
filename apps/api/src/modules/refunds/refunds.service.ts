@@ -21,36 +21,55 @@ export class RefundsService {
   ) {}
 
   async create(dto: any, userId: number, reasonInput?: string) {
-    const sale = await this.saleRepo.findOne({ where: { id: dto.saleId }, relations: ['items'] });
-    if (!sale) throw new BadRequestException('Sale not found');
-    if (sale.status === SaleStatus.VOIDED) throw new BadRequestException('A voided sale cannot be refunded');
     const reason = String(dto.reason ?? reasonInput ?? '').trim();
     if (!reason) throw new BadRequestException('A refund reason is required');
     if (!Array.isArray(dto.items) || dto.items.length === 0) throw new BadRequestException('Select at least one item to refund');
 
-    // The tax rate charged on the original sale. Refunds include their share of VAT.
-    const taxable = sale.subtotal - sale.discount;
-    const ratio = taxable > 0 ? sale.total / taxable : 1;
-
-    let refundAmount = 0;
-    const itemsToRefund: { saleItem: SaleItem; qty: number; resellable: boolean }[] = [];
-    for (const r of dto.items) {
-      const si = sale.items.find((i) => i.id === Number(r.saleItemId));
-      if (!si) throw new BadRequestException('Sale item not found');
-      const qty = Math.round(Number(r.qty ?? 0));
-      if (!Number.isInteger(qty) || qty <= 0) continue;
-      const alreadyRefunded = si.refundedQty ?? 0;
-      const available = si.qty - alreadyRefunded;
-      if (qty > available) throw new BadRequestException(`Cannot refund more than ${available} of ${si.name}`);
-      itemsToRefund.push({ saleItem: si, qty, resellable: r.resellable ?? true });
-      refundAmount += Math.round(si.price * qty * ratio);
-    }
-    if (itemsToRefund.length === 0) throw new BadRequestException('Select at least one item to refund');
-
     const method = (dto.method ?? 'CASH') as PaymentMethod;
     const currency = (dto.currency ?? 'USD') as Currency;
 
-    const savedRefund = await this.ds.transaction(async (manager) => {
+    const { savedRefund, saleId, refundAmount } = await this.ds.transaction(async (manager) => {
+      const sale = await manager.findOne(Sale, { where: { id: dto.saleId }, lock: { mode: 'pessimistic_write' } });
+      if (!sale) throw new BadRequestException('Sale not found');
+      if (sale.status === SaleStatus.VOIDED) throw new BadRequestException('A voided sale cannot be refunded');
+      const saleItems = await manager.find(SaleItem, { where: { saleId: sale.id } });
+
+      // The tax rate charged on the original sale. Refunds include their share of VAT.
+      // When the sale was 100% discounted (taxable <= 0 or total <= 0), refund amount is 0.
+      const taxable = sale.subtotal - sale.discount;
+      const ratio = taxable > 0 && sale.total > 0 ? sale.total / taxable : 0;
+
+      // Aggregate duplicate saleItemId entries so quantity caps cannot be bypassed.
+      const mergedItems = new Map<number, { saleItem: SaleItem; qty: number; resellable: boolean }>();
+      for (const r of dto.items) {
+        const si = saleItems.find((i) => i.id === Number(r.saleItemId));
+        if (!si) throw new BadRequestException('Sale item not found');
+        const qty = Math.round(Number(r.qty ?? 0));
+        if (!Number.isInteger(qty) || qty <= 0) continue;
+        const prev = mergedItems.get(si.id);
+        mergedItems.set(si.id, {
+          saleItem: si,
+          qty: (prev?.qty ?? 0) + qty,
+          resellable: (prev?.resellable ?? true) && (r.resellable ?? true),
+        });
+      }
+
+      const itemsToRefund = [...mergedItems.values()];
+      if (itemsToRefund.length === 0) throw new BadRequestException('Select at least one item to refund');
+
+      let refundAmount = 0;
+      for (const r of itemsToRefund) {
+        const available = r.saleItem.qty - (r.saleItem.refundedQty ?? 0);
+        if (r.qty > available) throw new BadRequestException(`Cannot refund more than ${available} of ${r.saleItem.name}`);
+        refundAmount += Math.round(r.saleItem.price * r.qty * ratio);
+      }
+
+      // Cap cumulative refunds against the original sale total.
+      const priorRefunds = await manager.find(Refund, { where: { saleId: sale.id } });
+      const alreadyRefundedAmount = priorRefunds.reduce((sum, rf) => sum + (rf.amount ?? 0), 0);
+      const remainingRefundable = Math.max(0, sale.total - alreadyRefundedAmount);
+      refundAmount = Math.min(refundAmount, remainingRefundable);
+
       const refund = manager.create(Refund, {
         saleId: sale.id, reason, amount: refundAmount, approvedById: userId, method, currency,
       });
@@ -64,7 +83,7 @@ export class RefundsService {
         await manager.save(r.saleItem);
 
         if (r.resellable && r.saleItem.productId) {
-          const prod = await manager.findOne(Product, { where: { id: r.saleItem.productId } });
+          const prod = await manager.findOne(Product, { where: { id: r.saleItem.productId }, lock: { mode: 'pessimistic_write' } });
           if (prod) {
             prod.stock += r.qty;
             await manager.save(prod);
@@ -75,14 +94,14 @@ export class RefundsService {
         }
       }
 
-      const allRefunded = sale.items.every((i) => (i.refundedQty ?? 0) >= i.qty);
-      const anyRefunded = sale.items.some((i) => (i.refundedQty ?? 0) > 0);
+      const allRefunded = saleItems.every((i) => (i.refundedQty ?? 0) >= i.qty);
+      const anyRefunded = saleItems.some((i) => (i.refundedQty ?? 0) > 0);
       sale.status = allRefunded ? SaleStatus.REFUNDED : (anyRefunded ? SaleStatus.PARTIALLY_REFUNDED : sale.status);
       await manager.save(sale);
-      return savedRefund;
+      return { savedRefund, saleId: sale.id, refundAmount };
     });
 
-    await this.audit.log(userId, 'REFUND_CREATED', `sale:${sale.id}`, null, { refundId: savedRefund.id, amount: refundAmount, method, currency, reason });
+    await this.audit.log(userId, 'REFUND_CREATED', `sale:${saleId}`, null, { refundId: savedRefund.id, amount: refundAmount, method, currency, reason });
     return this.refundRepo.findOne({ where: { id: savedRefund.id }, relations: ['items', 'sale'] });
   }
 

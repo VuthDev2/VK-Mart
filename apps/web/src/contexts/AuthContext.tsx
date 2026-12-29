@@ -9,14 +9,21 @@ type Ctx = {
   login: (u: string, p: string) => Promise<void>;
   loginWithPin: (pin: string) => Promise<void>;
   logout: () => Promise<void>;
+  applySession: (data: any) => void;
 };
-const AuthCtx = createContext<Ctx>({ user: null, token: null, login: async () => {}, loginWithPin: async () => {}, logout: async () => {} });
+const AuthCtx = createContext<Ctx>({ user: null, token: null, login: async () => {}, loginWithPin: async () => {}, logout: async () => {}, applySession: () => {} });
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [token, setToken] = useState<string | null>(localStorage.getItem('token'));
   const [user, setUser] = useState<User | null>(() => {
     const raw = localStorage.getItem('user');
-    return raw ? JSON.parse(raw) : null;
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw);
+    } catch {
+      clearSession();
+      return null;
+    }
   });
 
   const applySession = (data: any) => {
@@ -54,7 +61,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
-  return <AuthCtx.Provider value={{ user, token, login, loginWithPin, logout }}>{children}</AuthCtx.Provider>;
+  return <AuthCtx.Provider value={{ user, token, login, loginWithPin, logout, applySession }}>{children}</AuthCtx.Provider>;
 };
 
 export const useAuth = () => useContext(AuthCtx);

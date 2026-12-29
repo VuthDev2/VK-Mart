@@ -68,8 +68,14 @@ export default function Reports() {
     loadBreakdown(todayInput(), todayInput());
   }, []);
 
+  const csvCell = (val: unknown) => {
+    let s = String(val ?? '');
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+    return `"${s.replace(/"/g, '""')}"`;
+  };
+
   const exportProductsCsv = () => {
-    const rows = [['Product', 'Qty sold', 'Revenue USD'], ...byProduct.map((p) => [`"${p.name}"`, p.qty, (p.revenue / 100).toFixed(2)])];
+    const rows = [['Product', 'Qty sold', 'Revenue USD'], ...byProduct.map((p) => [csvCell(p.name), p.qty, (p.revenue / 100).toFixed(2)])];
     const blob = new Blob([rows.map((r) => r.join(',')).join('\n')], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a'); a.href = url; a.download = `sales-by-product-${from}-to-${to}.csv`; a.click(); URL.revokeObjectURL(url);

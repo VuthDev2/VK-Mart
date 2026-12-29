@@ -23,7 +23,11 @@ export class AuthService implements OnModuleInit {
   }
 
   async validate(username: string, password: string): Promise<User> {
-    const user = await this.users.findOne({ where: { username } });
+    const user = await this.users
+      .createQueryBuilder('u')
+      .addSelect('u.passwordHash')
+      .where('u.username = :username', { username })
+      .getOne();
     if (!user || !user.active) throw new UnauthorizedException('Invalid credentials');
     const valid = await bcrypt.compare(password, user.passwordHash);
     if (!valid) throw new UnauthorizedException('Invalid credentials');
@@ -50,7 +54,13 @@ export class AuthService implements OnModuleInit {
     if (!row || row.revokedAt || row.expiresAt.getTime() <= Date.now() || !row.user?.active) {
       throw new UnauthorizedException('Session expired. Sign in again.');
     }
-    await this.refreshTokens.update(row.id, { revokedAt: new Date() });
+    const revoked = await this.refreshTokens.update(
+      { id: row.id, revokedAt: IsNull() },
+      { revokedAt: new Date() },
+    );
+    if (!revoked.affected) {
+      throw new UnauthorizedException('Session expired. Sign in again.');
+    }
     return this.issueSession(row.user);
   }
 
@@ -62,7 +72,11 @@ export class AuthService implements OnModuleInit {
   }
 
   async changePassword(userId: number, currentPassword: string, newPassword: string) {
-    const user = await this.users.findOne({ where: { id: userId } });
+    const user = await this.users
+      .createQueryBuilder('u')
+      .addSelect('u.passwordHash')
+      .where('u.id = :id', { id: userId })
+      .getOne();
     if (!user || !user.active) throw new UnauthorizedException('Sign in again.');
     const valid = await bcrypt.compare(currentPassword, user.passwordHash);
     if (!valid) throw new BadRequestException('Current password is not correct.');
@@ -75,6 +89,7 @@ export class AuthService implements OnModuleInit {
   }
 
   async seedOwner() {
+    if (process.env.NODE_ENV === 'production' && process.env.SEED_ADMIN !== 'true') return;
     const exists = await this.users.findOne({ where: { username: 'admin' } });
     if (!exists) {
       const hash = await bcrypt.hash('admin123', 10);

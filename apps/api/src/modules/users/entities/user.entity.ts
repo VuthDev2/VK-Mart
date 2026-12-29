@@ -17,10 +17,10 @@ export class User {
   @Column({ length: 50, unique: true })
   username: string;
 
-  @Column({ name: 'pin', type: 'varchar', length: 10, nullable: true, unique: true })
+  @Column({ name: 'pin', type: 'varchar', length: 10, nullable: true, unique: true, select: false })
   pin: string | null;
 
-  @Column({ name: 'password_hash' })
+  @Column({ name: 'password_hash', select: false })
   passwordHash: string;
 
   @Column({ type: 'enum', enum: Role, default: Role.CASHIER })

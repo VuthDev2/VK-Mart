@@ -73,28 +73,34 @@ export class ProductsService {
     }
   }
 
+  private normalizeBarcode(raw: string | null | undefined): string | null {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    return trimmed ? trimmed : null;
+  }
+
   private async assertBarcodeFree(barcode: string | null | undefined, currentId?: number) {
     if (!barcode) return;
     const existing = await this.repo.findOne({ where: { barcode } });
     if (existing && existing.id !== currentId) throw new BadRequestException(`Barcode "${barcode}" is already used by ${existing.name}`);
   }
 
-  async create(dto: any) {
+  async create(dto: any, userId: number | null = null) {
     this.validate(dto);
-    await this.assertBarcodeFree(dto.barcode);
+    const barcode = this.normalizeBarcode(dto.barcode);
+    await this.assertBarcodeFree(barcode);
     const p = this.repo.create({
-      name: String(dto.name).trim(), barcode: dto.barcode ? String(dto.barcode).trim() : null,
+      name: String(dto.name).trim(), barcode,
       categoryId: dto.categoryId ?? null, price: Number(dto.price), cost: Number(dto.cost ?? 0),
       stock: Number(dto.stock ?? 0), minStock: Number(dto.minStock ?? 0),
       imageUrl: dto.imageUrl ?? dto.photoUrl ?? null, photoUrl: dto.imageUrl ?? dto.photoUrl ?? null,
       active: dto.active ?? true,
     });
     const saved = await this.repo.save(p);
-    await this.audit.log(null, 'PRODUCT_CREATED', `product:${saved.id}`, null, { name: saved.name, price: saved.price });
+    await this.audit.log(userId, 'PRODUCT_CREATED', `product:${saved.id}`, null, { name: saved.name, price: saved.price });
     return this.findOne(saved.id);
   }
 
-  async update(id: number, dto: any) {
+  async update(id: number, dto: any, userId: number | null = null) {
     const existing = await this.repo.findOne({ where: { id } });
     if (!existing) throw new BadRequestException('Product not found');
     const merged = {
@@ -103,19 +109,21 @@ export class ProductsService {
       imageUrl: dto.imageUrl !== undefined ? dto.imageUrl : (dto.photoUrl !== undefined ? dto.photoUrl : existing.imageUrl),
     };
     this.validate(merged);
-    await this.assertBarcodeFree(merged.barcode ?? null, id);
+    const barcode = this.normalizeBarcode(merged.barcode);
+    await this.assertBarcodeFree(barcode, id);
     const nextImage = merged.imageUrl ?? null;
     await this.repo.update(id, {
-      name: String(merged.name).trim(), barcode: merged.barcode ? String(merged.barcode).trim() : null,
+      name: String(merged.name).trim(), barcode,
       categoryId: dto.categoryId !== undefined ? dto.categoryId : existing.categoryId,
       price: Number(merged.price), cost: Number(merged.cost), stock: Number(merged.stock), minStock: Number(merged.minStock),
       imageUrl: nextImage, photoUrl: nextImage,
       active: dto.active !== undefined ? dto.active : existing.active,
     });
+    await this.audit.log(userId, 'PRODUCT_UPDATED', `product:${id}`, { name: existing.name, price: existing.price }, { name: String(merged.name).trim(), price: Number(merged.price) });
     return this.repo.findOne({ where: { id }, relations: ['category'] });
   }
 
-  async uploadImage(id: number, file: any) {
+  async uploadImage(id: number, file: any, userId: number | null = null) {
     if (!file || !file.buffer || !file.size) throw new BadRequestException('Choose an image file.');
     if (file.size > MAX_PRODUCT_IMAGE_BYTES) throw new BadRequestException('Image must be 2 MB or smaller.');
     const spec = IMAGE_TYPES[file.mimetype];
@@ -135,14 +143,15 @@ export class ProductsService {
       const oldFile = path.join(PRODUCT_IMAGE_DIR, path.basename(old));
       fs.promises.unlink(oldFile).catch(() => {});
     }
-    await this.audit.log(null, 'PRODUCT_IMAGE_UPDATED', `product:${id}`, null, { imageUrl });
+    await this.audit.log(userId, 'PRODUCT_IMAGE_UPDATED', `product:${id}`, null, { imageUrl });
     return this.findOne(id);
   }
 
-  async deactivate(id: number) {
+  async deactivate(id: number, userId: number | null = null) {
     const existing = await this.repo.findOne({ where: { id } });
     if (!existing) throw new BadRequestException('Product not found');
     await this.repo.update(id, { active: false });
+    await this.audit.log(userId, 'PRODUCT_DEACTIVATED', `product:${id}`, { active: existing.active }, { active: false });
     return { ok: true };
   }
 

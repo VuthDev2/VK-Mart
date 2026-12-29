@@ -615,6 +615,9 @@ function PaymentModal({ total, totalKhr, rate, onClose, onConfirm }: {
       if (!cashCovers) { setError(t('Cash received is less than the total.')); return; }
       if (usdCents > 0) payments.push({ method: 'CASH', currency: 'USD', amount: usdCents });
       if (khrWhole > 0) payments.push({ method: 'CASH', currency: 'KHR', amount: khrWhole });
+      if (total === 0 && payments.length === 0) {
+        payments.push({ method: 'CASH', currency: 'USD', amount: 0 });
+      }
     } else if (mode === 'khqr') {
       payments = [{ method: 'KHQR', currency: 'USD', amount: total }];
     } else if (mode === 'card') {
@@ -739,7 +742,17 @@ function PaymentModal({ total, totalKhr, rate, onClose, onConfirm }: {
         <div className="space-y-3">
           {splitLines.map((l, i) => (
             <div key={i} className="flex gap-2">
-              <select className="input w-28 px-2" value={l.method} onChange={(e) => { const c = [...splitLines]; c[i] = { ...c[i], method: e.target.value }; setSplitLines(c); }} aria-label={t('Method')}>
+              <select
+                className="input w-28 px-2"
+                value={l.method}
+                onChange={(e) => {
+                  const nextMethod = e.target.value;
+                  const c = [...splitLines];
+                  c[i] = { ...c[i], method: nextMethod, currency: nextMethod === 'CASH' ? c[i].currency : 'USD' };
+                  setSplitLines(c);
+                }}
+                aria-label={t('Method')}
+              >
                 <option value="CASH">{t('Cash')}</option><option value="KHQR">KHQR</option><option value="CARD">{t('Card')}</option>
               </select>
               <select className="input w-24 px-2" value={l.currency} onChange={(e) => { const c = [...splitLines]; c[i] = { ...c[i], currency: e.target.value }; setSplitLines(c); }} aria-label={t('Currency')} disabled={l.method !== 'CASH'}>

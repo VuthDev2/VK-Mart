@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards, UploadedFile, UseInterceptors, BadRequestException } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Param, ParseIntPipe, Query, UseGuards, UploadedFile, UseInterceptors, BadRequestException, Request } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ProductsService, MAX_PRODUCT_IMAGE_BYTES, isAllowedProductImage } from './products.service';
 import { CreateProductDto, ImportProductsDto, UpdateProductDto } from './dto/product.dto';
@@ -14,10 +14,10 @@ export class ProductsController {
   @Get('page') findPage(@Query() q: any) { return this.svc.findPage(q); }
   @Get('low-stock') lowStock() { return this.svc.lowStock(); }
   @Get('barcode/:bc') byBarcode(@Param('bc') bc: string) { return this.svc.findByBarcode(bc); }
-  @Get(':id') findOne(@Param('id') id: string) { return this.svc.findOne(+id); }
-  @Post() @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') create(@Body() body: CreateProductDto) { return this.svc.create(body); }
-  @Put(':id') @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') update(@Param('id') id: string, @Body() body: UpdateProductDto) { return this.svc.update(+id, body); }
-  @Delete(':id') @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') deactivate(@Param('id') id: string) { return this.svc.deactivate(+id); }
+  @Get(':id') findOne(@Param('id', ParseIntPipe) id: number) { return this.svc.findOne(id); }
+  @Post() @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') create(@Body() body: CreateProductDto, @Request() req: any) { return this.svc.create(body, req.user?.id ?? null); }
+  @Put(':id') @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') update(@Param('id', ParseIntPipe) id: number, @Body() body: UpdateProductDto, @Request() req: any) { return this.svc.update(id, body, req.user?.id ?? null); }
+  @Delete(':id') @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') deactivate(@Param('id', ParseIntPipe) id: number, @Request() req: any) { return this.svc.deactivate(id, req.user?.id ?? null); }
   @Post('import') @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') importCsv(@Body() body: ImportProductsDto) { return this.svc.importCsv(body.rows); }
   @Post(':id/image')
   @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER')
@@ -25,5 +25,5 @@ export class ProductsController {
     limits: { fileSize: MAX_PRODUCT_IMAGE_BYTES, files: 1 },
     fileFilter: (_req, file, cb) => cb(isAllowedProductImage(file.mimetype) ? null : new BadRequestException('Image must be a JPG, PNG or WebP file.'), isAllowedProductImage(file.mimetype)),
   }))
-  uploadImage(@Param('id') id: string, @UploadedFile() file: any) { return this.svc.uploadImage(+id, file); }
+  uploadImage(@Param('id', ParseIntPipe) id: number, @UploadedFile() file: any, @Request() req: any) { return this.svc.uploadImage(id, file, req.user?.id ?? null); }
 }

@@ -3,7 +3,6 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
 import { useI18n } from '@/i18n';
 import api from '@/services/api';
-import { saveSession } from '@/lib/session';
 import { errMsg } from '@/lib/format';
 import { Button, ErrorBanner, Field, Modal } from '@/components/ui';
 import {
@@ -182,6 +181,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
 function ChangePasswordModal({ onClose }: { onClose: () => void }) {
   const { t } = useI18n();
+  const { applySession } = useAuth();
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -197,7 +197,7 @@ function ChangePasswordModal({ onClose }: { onClose: () => void }) {
     setSaving(true);
     try {
       const { data } = await api.post('/auth/change-password', { currentPassword, newPassword });
-      saveSession(data);
+      applySession(data);
       setDone(true);
     } catch (e) { setError(errMsg(e)); }
     finally { setSaving(false); }

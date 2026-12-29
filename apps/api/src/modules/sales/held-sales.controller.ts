@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Post, Request, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseIntPipe, Post, Request, UseGuards } from '@nestjs/common';
 import { HeldSalesService } from './held-sales.service';
 import { CreateHeldSaleDto } from './dto/held-sale.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
@@ -12,15 +12,15 @@ export class HeldSalesController {
     return this.svc.findAll(req.user);
   }
 
-  @Get(':id') findOne(@Param('id') id: string, @Request() req: any) {
-    return this.svc.findOne(+id, req.user);
+  @Get(':id') findOne(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
+    return this.svc.findOne(id, req.user);
   }
 
   @Post() create(@Body() body: CreateHeldSaleDto, @Request() req: any) {
     return this.svc.create(body, req.user);
   }
 
-  @Delete(':id') remove(@Param('id') id: string, @Request() req: any) {
-    return this.svc.remove(+id, req.user);
+  @Delete(':id') remove(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
+    return this.svc.remove(id, req.user);
   }
 }

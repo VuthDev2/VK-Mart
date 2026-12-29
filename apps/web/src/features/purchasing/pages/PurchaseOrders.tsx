@@ -162,6 +162,7 @@ export default function PurchaseOrders() {
       {receivePo && (
         <ReceiveModal
           po={receivePo}
+          products={products}
           onClose={() => setReceivePo(null)}
           onDone={async () => { setReceivePo(null); await load(); }}
         />
@@ -170,7 +171,7 @@ export default function PurchaseOrders() {
   );
 }
 
-function ReceiveModal({ po, onClose, onDone }: { po: any; onClose: () => void; onDone: () => Promise<void> }) {
+function ReceiveModal({ po, products, onClose, onDone }: { po: any; products: any[]; onClose: () => void; onDone: () => Promise<void> }) {
   const { t } = useI18n();
   const editable = po.status !== 'RECEIVED' && po.status !== 'CANCELLED';
   const [now, setNow] = useState<Record<number, string>>(() =>
@@ -181,11 +182,17 @@ function ReceiveModal({ po, onClose, onDone }: { po: any; onClose: () => void; o
 
   const submit = async () => {
     setError('');
-    const items = po.items.map((i: any) => ({ itemId: i.id, qtyReceived: i.qtyReceived + Math.round(+now[i.id] || 0) }));
+    const deltas = po.items.map((i: any) => ({ item: i, add: Math.round(+now[i.id] || 0) }));
+    if (deltas.some((d: any) => d.add < 0)) {
+      setError(t('Received quantity cannot be negative.')); return;
+    }
+    if (deltas.every((d: any) => d.add === 0)) {
+      setError(t('Enter at least one quantity to receive.')); return;
+    }
+    const items = deltas.map((d: any) => ({ itemId: d.item.id, qtyReceived: d.item.qtyReceived + d.add }));
     if (items.some((x: any) => x.qtyReceived > po.items.find((i: any) => i.id === x.itemId).qtyOrdered)) {
       setError(t('Received quantity cannot be more than ordered.')); return;
     }
-    if (items.every((x: any) => x.qtyReceived === 0)) { setError(t('Enter at least one quantity to receive.')); return; }
     setLoading(true);
     try {
       await api.post(`/purchase-orders/${po.id}/receive`, { items });
@@ -220,7 +227,7 @@ function ReceiveModal({ po, onClose, onDone }: { po: any; onClose: () => void; o
           <tbody className="divide-y divide-slate-100">
             {po.items.map((i: any) => (
               <tr key={i.id}>
-                <td className="px-4 py-2.5 font-medium text-slate-800">#{i.productId}</td>
+                <td className="px-4 py-2.5 font-medium text-slate-800">{products.find((p) => p.id === i.productId)?.name ?? `#${i.productId}`}</td>
                 <td className="px-4 py-2.5 text-right text-slate-600">{i.qtyOrdered}</td>
                 <td className="px-4 py-2.5 text-right text-slate-600">{i.qtyReceived}</td>
                 <td className="px-4 py-2.5 text-right text-slate-600">{usd(i.cost)}</td>

@@ -43,7 +43,7 @@ export default function Coupons() {
       minSubtotal: c.minSubtotal ? (c.minSubtotal / 100).toFixed(2) : '',
       maxDiscount: c.maxDiscount ? (c.maxDiscount / 100).toFixed(2) : '',
       usageLimit: c.usageLimit ? String(c.usageLimit) : '',
-      expiresAt: c.expiresAt ? new Date(c.expiresAt).toISOString().slice(0, 10) : '',
+      expiresAt: c.expiresAt ? (() => { const d = new Date(c.expiresAt); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })() : '',
       active: c.active,
     });
     setFormError(''); setModal({ editing: c });

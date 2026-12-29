@@ -13,11 +13,10 @@ export class CreateUserDto {
   @MaxLength(50)
   username: string;
 
-  @IsOptional()
   @IsString()
   @MinLength(6)
   @MaxLength(100)
-  password?: string;
+  password: string;
 
   @IsOptional()
   @IsString()
@@ -46,11 +45,10 @@ export class UpdateUserDto {
   @MaxLength(50)
   username?: string;
 
-  @IsOptional()
   @IsString()
   @MinLength(6)
   @MaxLength(100)
-  password?: string;
+  password: string;
 
   @IsOptional()
   @IsString()
