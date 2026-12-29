@@ -1,21 +1,26 @@
-import { useEffect, useMemo, useState, type ChangeEvent } from 'react';
+import { useEffect, useState, type ChangeEvent } from 'react';
 import api from '@/services/api';
 import { Badge, Button, EmptyState, ErrorBanner, Field, Modal, PageHeader, Spinner } from '@/components/ui';
 import ProductImage from '@/components/shared/ProductImage';
 import { errMsg, usd, usdToCents } from '@/lib/format';
+import { csvToProductRows } from '@/lib/csv';
 import { useI18n } from '@/i18n';
-import { Plus, Search, Pencil, EyeOff, Package } from 'lucide-react';
+import { Plus, Search, Pencil, EyeOff, Package, Upload, Download } from 'lucide-react';
 
 const emptyForm = { name: '', barcode: '', categoryId: '', price: '', cost: '', minStock: '5' };
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const PAGE_SIZE = 25;
 
 export default function Products() {
   const { t } = useI18n();
   const [products, setProducts] = useState<any[]>([]);
   const [categories, setCategories] = useState<any[]>([]);
   const [search, setSearch] = useState('');
+  const [query, setQuery] = useState('');
   const [catFilter, setCatFilter] = useState('');
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [modal, setModal] = useState<null | { editing: any | null }>(null);
@@ -25,25 +30,29 @@ export default function Products() {
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [removeImage, setRemoveImage] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importRows, setImportRows] = useState<Record<string, string>[] | null>(null);
+  const [importError, setImportError] = useState('');
+  const [importResult, setImportResult] = useState<any | null>(null);
+  const [importing, setImporting] = useState(false);
 
-  const load = async () => {
+  const load = async (targetPage = page) => {
     setLoading(true); setError('');
     try {
-      const [p, c] = await Promise.all([api.get('/products'), api.get('/categories')]);
-      setProducts(p.data); setCategories(c.data);
+      const p = await api.get('/products/page', {
+        params: { search: query || undefined, category: catFilter || undefined, page: targetPage, limit: PAGE_SIZE },
+      });
+      setProducts(p.data.items ?? []);
+      setTotal(p.data.total ?? 0);
+      setPage(targetPage);
     } catch (e) { setError(errMsg(e)); }
     finally { setLoading(false); }
   };
-  useEffect(() => { load(); }, []);
-
-  const filtered = useMemo(() => products.filter((p) => {
-    if (catFilter && String(p.categoryId) !== catFilter) return false;
-    if (search) {
-      const q = search.toLowerCase();
-      if (!p.name.toLowerCase().includes(q) && !(p.barcode ?? '').toLowerCase().includes(q)) return false;
-    }
-    return true;
-  }), [products, search, catFilter]);
+  useEffect(() => { api.get('/categories').then((c) => setCategories(c.data)).catch((e) => setError(errMsg(e))); }, []);
+  useEffect(() => { const id = setTimeout(() => setQuery(search.trim()), 300); return () => clearTimeout(id); }, [search]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { load(1); }, [query, catFilter]);
+  const lastPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   const openAdd = () => {
     setForm(emptyForm); setFormError(''); setImageFile(null); setImagePreview(null); setRemoveImage(false);
@@ -101,14 +110,48 @@ export default function Products() {
           return;
         }
       }
-      closeModal(); await load();
+      closeModal(); await load(page);
     } catch (e) { setFormError(errMsg(e)); }
     finally { setSaving(false); }
   };
 
   const deactivate = async (p: any) => {
     if (!confirm(t('Deactivate "{name}"? It will no longer show in the POS.', { name: p.name }))) return;
-    try { await api.delete(`/products/${p.id}`); await load(); } catch (e) { setError(errMsg(e)); }
+    try { await api.delete(`/products/${p.id}`); await load(page); } catch (e) { setError(errMsg(e)); }
+  };
+
+  const openImport = () => { setImportRows(null); setImportError(''); setImportResult(null); setImportOpen(true); };
+
+  const pickCsv = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImportResult(null); setImportError('');
+    try {
+      setImportRows(csvToProductRows(await file.text()));
+    } catch (err) {
+      setImportRows(null);
+      setImportError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const downloadTemplate = () => {
+    const csv = 'name,barcode,category,price,cost,stock,minStock\nAngkor Water 500ml,8850000100011,Beverages,0.50,0.30,96,24\n';
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = 'products-template.csv'; a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const runImport = async () => {
+    if (!importRows || importRows.length === 0) return;
+    setImporting(true); setImportError('');
+    try {
+      const r = await api.post('/products/import', { rows: importRows });
+      setImportResult(r.data);
+      if (r.data.imported > 0) await load(1);
+    } catch (e) { setImportError(errMsg(e)); }
+    finally { setImporting(false); }
   };
 
   return (
@@ -116,7 +159,10 @@ export default function Products() {
       <PageHeader
         title={t('Products')}
         subtitle={t('Manage your product catalog, prices and barcodes')}
-        actions={<Button icon={<Plus size={16} />} onClick={openAdd}>{t('Add product')}</Button>}
+        actions={<>
+          <Button variant="secondary" icon={<Upload size={16} />} onClick={openImport}>{t('Import CSV')}</Button>
+          <Button icon={<Plus size={16} />} onClick={openAdd}>{t('Add product')}</Button>
+        </>}
       />
       <ErrorBanner message={error} />
 
@@ -136,7 +182,7 @@ export default function Products() {
       <div className="card overflow-hidden">
         {loading ? (
           <div className="flex justify-center p-12"><Spinner /></div>
-        ) : filtered.length === 0 ? (
+        ) : products.length === 0 ? (
           <EmptyState icon={<Package size={22} />} title={t('No products found')} description={t('Add your first product or clear the filters.')} action={<Button size="sm" onClick={openAdd}>{t('Add product')}</Button>} />
         ) : (
           <div className="overflow-x-auto">
@@ -153,7 +199,7 @@ export default function Products() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-50">
-                {filtered.map((p) => (
+                {products.map((p) => (
                   <tr key={p.id} className={`hover:bg-slate-50/60 ${p.active ? '' : 'opacity-50'}`}>
                     <td className="px-5 py-3">
                       <div className="flex items-center gap-3">
@@ -180,6 +226,16 @@ export default function Products() {
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+        {total > PAGE_SIZE && (
+          <div className="flex flex-col items-center justify-between gap-3 border-t border-slate-100 px-5 py-3 text-xs text-slate-500 sm:flex-row">
+            <span>{t('Showing {from}–{to} of {total}', { from: (page - 1) * PAGE_SIZE + 1, to: Math.min(page * PAGE_SIZE, total), total })}</span>
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="secondary" disabled={loading || page <= 1} onClick={() => load(page - 1)}>{t('Previous')}</Button>
+              <span>{t('Page {page} of {pages}', { page, pages: lastPage })}</span>
+              <Button size="sm" variant="secondary" disabled={loading || page >= lastPage} onClick={() => load(page + 1)}>{t('Next')}</Button>
+            </div>
           </div>
         )}
       </div>
@@ -249,6 +305,52 @@ export default function Products() {
             )}
           </div>
           {!modal.editing && <p className="mt-3 text-xs text-slate-500">{t('New products start with 0 stock. Add stock with Inventory adjustment or a purchase order.')}</p>}
+        </Modal>
+      )}
+
+      {importOpen && (
+        <Modal
+          title={t('Import products from CSV')}
+          subtitle={t('Add many products at once from a spreadsheet export')}
+          onClose={() => setImportOpen(false)}
+          width="max-w-2xl"
+          footer={<>
+            <Button variant="secondary" onClick={() => setImportOpen(false)} disabled={importing}>{t('Close')}</Button>
+            <Button loading={importing} disabled={!importRows || importRows.length === 0 || !!importResult} onClick={runImport}>
+              {t('Import {count} products', { count: importRows?.length ?? 0 })}
+            </Button>
+          </>}
+        >
+          <ErrorBanner message={importError} />
+          <div className="space-y-4">
+            <p className="text-sm text-slate-600">
+              {t('Use a CSV file with a header row. Required columns: name and price (USD, e.g. 1.25). Optional columns: barcode, category, cost, stock, minStock. Missing categories are created.')}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 hover:border-emerald-400 hover:text-emerald-700">
+                <Upload size={15} />{t('Choose CSV file')}
+                <input type="file" className="sr-only" accept=".csv,text/csv" onChange={pickCsv} />
+              </label>
+              <Button variant="secondary" size="sm" icon={<Download size={15} />} onClick={downloadTemplate}>{t('Download template')}</Button>
+            </div>
+            {importRows && !importResult && (
+              <p className="text-sm font-medium text-slate-700">{t('{count} rows ready to import.', { count: importRows.length })}</p>
+            )}
+            {importResult && (
+              <div className="space-y-2 rounded-xl border border-slate-200 p-4 text-sm">
+                <p className="font-semibold text-slate-800">
+                  {t('Imported {imported}, failed {failed}.', { imported: importResult.imported, failed: importResult.failed })}
+                </p>
+                {importResult.results?.filter((x: any) => !x.ok).length > 0 && (
+                  <div className="max-h-48 space-y-1 overflow-auto rounded-lg bg-red-50 p-3 text-xs text-red-700">
+                    {importResult.results.filter((x: any) => !x.ok).map((x: any) => (
+                      <div key={x.row}>{t('Row {row}', { row: x.row })}: {x.error}</div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </Modal>
       )}
     </div>

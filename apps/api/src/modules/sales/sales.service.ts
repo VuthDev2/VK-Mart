@@ -7,6 +7,8 @@ import { StockMovement } from '../stock/entities/stock-movement.entity';
 import { SettingsService } from '../settings/settings.service';
 import { PricingService } from './pricing.service';
 import { AuditService } from '../audit/audit.service';
+import { CouponsService } from '../coupons/coupons.service';
+import { Coupon } from '../coupons/entities/coupon.entity';
 
 const PAYMENT_METHODS = ['CASH', 'KHQR', 'CARD'];
 const CURRENCIES = ['USD', 'KHR'];
@@ -22,10 +24,11 @@ export class SalesService {
     private settings: SettingsService,
     private pricing: PricingService,
     private audit: AuditService,
+    private coupons: CouponsService,
     private ds: DataSource,
   ) {}
 
-  async findAll(filters: any, user?: { id: number; role: string }) {
+  private filterQuery(filters: any, user?: { id: number; role: string }) {
     if (user?.role === 'CASHIER') filters = { ...filters, cashierId: user.id };
     const qb = this.saleRepo.createQueryBuilder('s')
       .leftJoinAndSelect('s.items', 'i')
@@ -42,9 +45,24 @@ export class SalesService {
     if (filters?.cashierId) qb.andWhere('s.cashierId = :c', { c: filters.cashierId });
     const receipt = filters?.receipt ?? filters?.receiptNo;
     if (receipt) qb.andWhere('s.receiptNo ILIKE :r', { r: `%${receipt}%` });
-    const rows = await qb.getMany();
+    return qb;
+  }
+
+  async findAll(filters: any, user?: { id: number; role: string }) {
+    const rows = await this.filterQuery(filters, user).getMany();
     for (const r of rows) this.stripUser(r);
     return rows;
+  }
+
+  /** One page of sales plus the total count for pagination controls. */
+  async findPage(filters: any, user?: { id: number; role: string }) {
+    const page = Math.max(1, parseInt(String(filters?.page ?? '1'), 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(String(filters?.limit ?? '25'), 10) || 25));
+    const qb = this.filterQuery(filters, user);
+    const total = await qb.getCount();
+    const rows = await qb.skip((page - 1) * limit).take(limit).getMany();
+    for (const r of rows) this.stripUser(r);
+    return { items: rows, total, page, limit };
   }
 
   async findOne(id: number, user?: { id: number; role: string }) {
@@ -101,9 +119,18 @@ export class SalesService {
     }
     if (requestedDiscount > subtotal) throw new BadRequestException('Discount cannot exceed the subtotal');
 
+    // A coupon adds to the manual discount. Cashiers may use coupons.
+    let coupon: Coupon | null = null;
+    let couponDiscount = 0;
+    if (dto.couponCode) {
+      coupon = await this.coupons.findUsable(dto.couponCode);
+      couponDiscount = Math.min(this.coupons.computeDiscount(coupon, subtotal), subtotal - requestedDiscount);
+    }
+    const totalDiscount = Math.min(subtotal, requestedDiscount + couponDiscount);
+
     const totals = this.pricing.computeTotals({
       subtotalUsdCents: subtotal,
-      discountUsdCents: requestedDiscount,
+      discountUsdCents: totalDiscount,
       vatRateBps,
       exchangeRateKhrPerUsd: exchangeRate,
     });
@@ -137,6 +164,9 @@ export class SalesService {
         cashierId: user.id,
         subtotal: totals.subtotalUsdCents,
         discount: totals.discountUsdCents,
+        couponId: coupon?.id ?? null,
+        couponCode: coupon?.code ?? null,
+        couponDiscount,
         tax: totals.taxUsdCents,
         total: totals.totalUsdCents,
         totalKhr: totals.totalKhr,
@@ -167,10 +197,22 @@ export class SalesService {
           saleId: s.id, method: p.method as any, currency: p.currency as any, amount: p.amount,
         }));
       }
+
+      if (coupon) {
+        const fresh = await manager.findOne(Coupon, { where: { id: coupon.id }, lock: { mode: 'pessimistic_write' } });
+        if (!fresh || !fresh.active) throw new BadRequestException('Coupon is not active');
+        if (fresh.usageLimit !== null && fresh.usedCount >= fresh.usageLimit) {
+          throw new BadRequestException('Coupon has reached its usage limit');
+        }
+        fresh.usedCount += 1;
+        await manager.save(fresh);
+      }
       return s;
     });
 
-    await this.audit.log(user.id, 'SALE_CREATED', `sale:${savedSale.id}`, null, { receiptNo, total: totals.totalUsdCents });
+    await this.audit.log(user.id, 'SALE_CREATED', `sale:${savedSale.id}`, null, {
+      receiptNo, total: totals.totalUsdCents, couponCode: coupon?.code ?? null, couponDiscount,
+    });
 
     const full = await this.findOne(savedSale.id);
     return full;

@@ -2,7 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { Refund, RefundItem } from './entities/refund.entity';
-import { Sale, SaleItem, SaleStatus } from '../sales/entities/sale.entity';
+import { Currency, PaymentMethod, Sale, SaleItem, SaleStatus } from '../sales/entities/sale.entity';
 import { Product } from '../products/entities/product.entity';
 import { StockMovement } from '../stock/entities/stock-movement.entity';
 import { AuditService } from '../audit/audit.service';
@@ -47,9 +47,12 @@ export class RefundsService {
     }
     if (itemsToRefund.length === 0) throw new BadRequestException('Select at least one item to refund');
 
+    const method = (dto.method ?? 'CASH') as PaymentMethod;
+    const currency = (dto.currency ?? 'USD') as Currency;
+
     const savedRefund = await this.ds.transaction(async (manager) => {
       const refund = manager.create(Refund, {
-        saleId: sale.id, reason, amount: refundAmount, approvedById: userId,
+        saleId: sale.id, reason, amount: refundAmount, approvedById: userId, method, currency,
       });
       const savedRefund = await manager.save(refund);
 
@@ -79,7 +82,7 @@ export class RefundsService {
       return savedRefund;
     });
 
-    await this.audit.log(userId, 'REFUND_CREATED', `sale:${sale.id}`, null, { refundId: savedRefund.id, amount: refundAmount, reason });
+    await this.audit.log(userId, 'REFUND_CREATED', `sale:${sale.id}`, null, { refundId: savedRefund.id, amount: refundAmount, method, currency, reason });
     return this.refundRepo.findOne({ where: { id: savedRefund.id }, relations: ['items', 'sale'] });
   }
 

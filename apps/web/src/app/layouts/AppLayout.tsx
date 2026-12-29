@@ -2,9 +2,13 @@ import React, { useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
 import { useI18n } from '@/i18n';
+import api from '@/services/api';
+import { saveSession } from '@/lib/session';
+import { errMsg } from '@/lib/format';
+import { Button, ErrorBanner, Field, Modal } from '@/components/ui';
 import {
   LayoutDashboard, ShoppingCart, ReceiptText, Clock, Package, Boxes, Truck, Building2, Users,
-  BarChart3, UserCog, Settings, ScrollText, LogOut, Store, Menu, X, Languages,
+  BarChart3, UserCog, Settings, ScrollText, LogOut, Store, Menu, X, Languages, KeyRound, Ticket,
 } from 'lucide-react';
 
 type NavItem = { to: string; label: string; icon: React.ElementType; roles: string[]; end?: boolean };
@@ -27,6 +31,7 @@ const groups: { title: string; items: NavItem[] }[] = [
       { to: '/purchasing', label: 'Purchasing', icon: Truck, roles: ['MANAGER', 'OWNER'] },
       { to: '/suppliers', label: 'Suppliers', icon: Building2, roles: ['MANAGER', 'OWNER'] },
       { to: '/customers', label: 'Customers', icon: Users, roles: ['MANAGER', 'OWNER'] },
+      { to: '/coupons', label: 'Coupons', icon: Ticket, roles: ['MANAGER', 'OWNER'] },
     ],
   },
   {
@@ -50,6 +55,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const roleLabel: Record<string, string> = { OWNER: t('Owner'), MANAGER: t('Manager'), CASHIER: t('Cashier') };
   const nav = useNavigate();
   const [open, setOpen] = useState(false);
+  const [passwordOpen, setPasswordOpen] = useState(false);
   const role = user?.role ?? '';
 
   const visibleGroups = groups
@@ -125,7 +131,14 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           {lang === 'en' ? 'ភាសាខ្មែរ' : 'English'}
         </button>
         <button
-          onClick={() => { logout(); nav('/login'); }}
+          onClick={() => { setPasswordOpen(true); setOpen(false); }}
+          className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
+        >
+          <KeyRound size={18} className="text-slate-400" />
+          {t('Change password')}
+        </button>
+        <button
+          onClick={() => { void logout(); nav('/login'); }}
           className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-sm font-medium text-slate-600 transition-colors hover:bg-red-50 hover:text-red-600"
         >
           <LogOut size={18} className="text-slate-400" />
@@ -161,6 +174,67 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         </header>
         <main className="flex-1 overflow-auto scrollbar">{children}</main>
       </div>
+
+      {passwordOpen && <ChangePasswordModal onClose={() => setPasswordOpen(false)} />}
     </div>
+  );
+}
+
+function ChangePasswordModal({ onClose }: { onClose: () => void }) {
+  const { t } = useI18n();
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [error, setError] = useState('');
+  const [done, setDone] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const save = async () => {
+    setError('');
+    if (!currentPassword) { setError(t('Enter your current password.')); return; }
+    if (newPassword.length < 6) { setError(t('New password must be at least 6 characters.')); return; }
+    if (newPassword !== confirmPassword) { setError(t('The new passwords do not match.')); return; }
+    setSaving(true);
+    try {
+      const { data } = await api.post('/auth/change-password', { currentPassword, newPassword });
+      saveSession(data);
+      setDone(true);
+    } catch (e) { setError(errMsg(e)); }
+    finally { setSaving(false); }
+  };
+
+  return (
+    <Modal
+      title={t('Change password')}
+      subtitle={t('Use at least 6 characters. Other devices must sign in again.')}
+      onClose={onClose}
+      footer={done ? (
+        <Button onClick={onClose}>{t('Close')}</Button>
+      ) : (
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={saving}>{t('Cancel')}</Button>
+          <Button loading={saving} onClick={save}>{t('Save changes')}</Button>
+        </>
+      )}
+    >
+      {done ? (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          {t('Password changed.')}
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <ErrorBanner message={error} />
+          <Field label={t('Current password')}>
+            <input className="input" type="password" autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} autoFocus />
+          </Field>
+          <Field label={t('New password')}>
+            <input className="input" type="password" autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
+          </Field>
+          <Field label={t('Confirm new password')}>
+            <input className="input" type="password" autoComplete="new-password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} />
+          </Field>
+        </div>
+      )}
+    </Modal>
   );
 }

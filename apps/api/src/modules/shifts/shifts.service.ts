@@ -65,9 +65,15 @@ export class ShiftsService {
       }
     }
 
-    // refunds: subtract (amount in USD cents). Assume refunded in USD cash.
+    // Refunds paid in cash take money out of the drawer, in the currency paid.
     for (const r of refunds) {
-      expectedUsd -= r.amount;
+      if (r.method !== PaymentMethod.CASH) continue;
+      if (r.currency === Currency.KHR) {
+        const rate = parseFloat(r.sale?.exchangeRate as any) || 4100;
+        expectedKhr -= Math.round((r.amount / 100) * rate);
+      } else {
+        expectedUsd -= r.amount;
+      }
     }
     return { expectedUsd, expectedKhr };
   }

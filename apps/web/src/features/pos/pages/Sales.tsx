@@ -10,7 +10,10 @@ import { useI18n } from '@/i18n';
 import { useOnlineStatus } from '@/hooks/useOnlineStatus';
 import {
   Search, ScanBarcode, Plus, Minus, Trash2, ShoppingCart, Clock, WifiOff, Banknote, QrCode, CreditCard, SplitSquareHorizontal, X,
+  PauseCircle, Archive, Ticket, Play,
 } from 'lucide-react';
+
+type HeldSale = { id: number; label?: string | null; createdAt: string; discount: number; customerId?: number | null; customer?: { name: string } | null; items: { productId: number; name: string; price: number; qty: number }[] };
 
 type Product = { id: number; name: string; barcode?: string; price: number; stock: number; minStock: number; categoryId?: number; category?: { name: string }; imageUrl?: string | null; photoUrl?: string | null; active: boolean };
 type Category = { id: number; name: string };
@@ -39,6 +42,13 @@ export default function Sales() {
   const [scanError, setScanError] = useState('');
   const [payOpen, setPayOpen] = useState(false);
   const [receipt, setReceipt] = useState<any>(null);
+  const [held, setHeld] = useState<HeldSale[]>([]);
+  const [heldOpen, setHeldOpen] = useState(false);
+  const [holding, setHolding] = useState(false);
+  const [couponCode, setCouponCode] = useState('');
+  const [coupon, setCoupon] = useState<{ code: string; discount: number; description?: string | null } | null>(null);
+  const [couponError, setCouponError] = useState('');
+  const [couponLoading, setCouponLoading] = useState(false);
   const online = useOnlineStatus();
   const idemRef = useRef<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -46,16 +56,18 @@ export default function Sales() {
   const load = async () => {
     setLoading(true); setError('');
     try {
-      const [c, p, s, sh, cu] = await Promise.all([
+      const [c, p, s, sh, cu, hs] = await Promise.all([
         api.get('/categories'), api.get('/products'), api.get('/settings'),
         api.get('/shifts/open').catch(() => ({ data: null })),
         api.get('/customers').catch(() => ({ data: [] })),
+        api.get('/held-sales').catch(() => ({ data: [] })),
       ]);
       setCategories(c.data);
       setProducts(p.data.filter((x: Product) => x.active));
       setSettings(s.data);
       setShift(sh.data);
       setCustomers(cu.data);
+      setHeld(hs.data);
     } catch (e) { setError(errMsg(e)); }
     finally { setLoading(false); }
   };
@@ -95,6 +107,9 @@ export default function Sales() {
   const mutateCart = (fn: (prev: CartItem[]) => CartItem[]) => {
     idemRef.current = null;
     setCart(fn);
+    // The coupon discount depends on the cart, so ask for it again after a change.
+    setCoupon(null);
+    setCouponError('');
   };
 
   const addToCart = (p: Product) => {
@@ -132,9 +147,77 @@ export default function Sales() {
   const removeItem = (idx: number) => mutateCart((prev) => prev.filter((_, i) => i !== idx));
   const clearCart = () => { if (cart.length && confirm(t('Clear the cart?'))) { mutateCart(() => []); setDiscountInput(''); setCustomerId(''); } };
 
+  const refreshHeld = async () => {
+    const r = await api.get('/held-sales').catch(() => null);
+    if (r) setHeld(r.data);
+  };
+
+  const holdCart = async () => {
+    if (!cart.length || holding) return;
+    const label = window.prompt(t('Name for this held sale (optional)'), '');
+    if (label === null) return;
+    setHolding(true); setError('');
+    try {
+      await api.post('/held-sales', {
+        shiftId: shift?.id ?? null,
+        customerId: customerId || null,
+        label: label.trim() || undefined,
+        discount,
+        items: cart.map((i) => ({ productId: i.productId, name: i.name, qty: i.qty })),
+      });
+      mutateCart(() => []);
+      setDiscountInput(''); setCustomerId(''); setScanError('');
+      await refreshHeld();
+    } catch (e) { setError(errMsg(e)); }
+    finally { setHolding(false); }
+  };
+
+  const resumeHeld = async (h: HeldSale) => {
+    if (cart.length && !confirm(t('Replace the current cart with this held sale?'))) return;
+    setError(''); setScanError('');
+    const items: CartItem[] = [];
+    let missing = 0;
+    for (const it of h.items ?? []) {
+      const p = products.find((x) => x.id === it.productId);
+      if (!p || !p.active || p.stock <= 0) { missing += 1; continue; }
+      items.push({ productId: p.id, name: p.name, price: p.price, qty: Math.min(it.qty, p.stock), stock: p.stock });
+    }
+    if (!items.length) { setError(t('These products are no longer in stock.')); return; }
+    mutateCart(() => items);
+    setDiscountInput(h.discount ? (h.discount / 100).toFixed(2) : '');
+    setCustomerId(h.customerId ?? '');
+    try { await api.delete(`/held-sales/${h.id}`); } catch (e) { setError(errMsg(e)); }
+    setHeldOpen(false);
+    await refreshHeld();
+    if (missing > 0) setScanError(t('Removed {n} item(s) that are out of stock.', { n: missing }));
+  };
+
+  const deleteHeld = async (h: HeldSale) => {
+    if (!confirm(t('Delete this held sale?'))) return;
+    setError('');
+    try { await api.delete(`/held-sales/${h.id}`); await refreshHeld(); }
+    catch (e) { setError(errMsg(e)); }
+  };
+
+  const applyCoupon = async () => {
+    const code = couponCode.trim();
+    if (!code || couponLoading) return;
+    if (!cart.length) { setCouponError(t('Add items before applying a coupon.')); return; }
+    setCouponLoading(true); setCouponError('');
+    try {
+      const r = await api.post('/coupons/validate', { code, subtotal });
+      setCoupon({ code: r.data.code, discount: r.data.discount, description: r.data.description });
+      setCouponCode('');
+      idemRef.current = null;
+    } catch (e) { setCouponError(t(errMsg(e))); }
+    finally { setCouponLoading(false); }
+  };
+  const removeCoupon = () => { setCoupon(null); setCouponCode(''); setCouponError(''); idemRef.current = null; };
+
   const subtotal = cart.reduce((a, i) => a + i.price * i.qty, 0);
   const discount = canDiscount ? Math.min(subtotal, Math.max(0, usdToCents(discountInput))) : 0;
-  const taxable = subtotal - discount;
+  const couponDiscount = coupon ? Math.min(coupon.discount, Math.max(0, subtotal - discount)) : 0;
+  const taxable = subtotal - discount - couponDiscount;
   const tax = Math.round(taxable * taxRate);
   const total = taxable + tax;
   const totalKhr = Math.round(((total / 100) * rate) / 100) * 100;
@@ -154,6 +237,7 @@ export default function Sales() {
       shiftId: shift.id,
       customerId: customerId || null,
       discount,
+      couponCode: coupon?.code,
       items: cart.map((i) => ({ productId: i.productId, name: i.name, qty: i.qty })),
       payments,
     };
@@ -164,6 +248,7 @@ export default function Sales() {
       mutateCart(() => []);
       idemRef.current = null;
       setDiscountInput(''); setCustomerId(''); setSearch('');
+      setCoupon(null); setCouponCode(''); setCouponError('');
       // Refresh stock so the grid reflects the sale.
       api.get('/products').then((p) => setProducts(p.data.filter((x: Product) => x.active))).catch(() => {});
     } catch (e) {
@@ -237,7 +322,7 @@ export default function Sales() {
                       out || maxed ? 'cursor-not-allowed border-slate-100 bg-slate-50 opacity-60' : 'border-slate-200 bg-white hover:-translate-y-0.5 hover:border-emerald-400 hover:shadow-md'
                     }`}
                   >
-                    <div className="relative flex aspect-square w-full items-center justify-center overflow-hidden border-b border-slate-100 bg-white p-2.5">
+                    <div className="relative flex aspect-square w-full items-center justify-center overflow-hidden border-b border-slate-100 bg-white p-3">
                       <ProductImage src={p.imageUrl} alt={p.name} className="h-full w-full object-contain" />
                       {inCart > 0 && (
                         <span className="absolute right-2 top-2 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white shadow-sm">
@@ -279,6 +364,22 @@ export default function Sales() {
               <Trash2 size={13} /> {t('Clear')}
             </button>
           )}
+        </div>
+
+        <div className="flex items-center gap-2 border-b border-slate-100 px-4 py-2">
+          <button
+            onClick={holdCart}
+            disabled={cart.length === 0 || holding}
+            className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-600 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-700 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <PauseCircle size={14} /> {t('Hold order')}
+          </button>
+          <button
+            onClick={() => setHeldOpen(true)}
+            className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-600 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700"
+          >
+            <Archive size={14} /> {t('Held')} ({held.length})
+          </button>
         </div>
 
         {!online && (
@@ -328,6 +429,30 @@ export default function Sales() {
 
         <div className="space-y-3 border-t border-slate-100 bg-slate-50/40 px-5 py-4">
           <div className="flex justify-between text-sm text-slate-600"><span>{t('Subtotal')}</span><span className="font-medium text-slate-900">{usd(subtotal)}</span></div>
+          {coupon ? (
+            <div className="flex items-center justify-between gap-2 text-sm text-emerald-700">
+              <span className="inline-flex items-center gap-1.5 truncate"><Ticket size={14} /> {t('Coupon {code}', { code: coupon.code })}</span>
+              <span className="flex items-center gap-1 font-semibold">
+                -{usd(couponDiscount)}
+                <button onClick={removeCoupon} className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600" aria-label={t('Remove coupon')}><X size={14} /></button>
+              </span>
+            </div>
+          ) : (
+            <div>
+              <div className="flex gap-2">
+                <input
+                  className="h-9 min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 text-sm uppercase outline-none focus:border-emerald-500"
+                  placeholder={t('Coupon code')}
+                  value={couponCode}
+                  onChange={(e) => { setCouponCode(e.target.value); setCouponError(''); }}
+                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); applyCoupon(); } }}
+                  aria-label={t('Coupon code')}
+                />
+                <Button variant="secondary" size="sm" onClick={applyCoupon} loading={couponLoading} disabled={!couponCode.trim()}>{t('Apply')}</Button>
+              </div>
+              {couponError && <div className="mt-1 text-xs text-red-600">{couponError}</div>}
+            </div>
+          )}
           {canDiscount && (
             <div className="flex items-center justify-between gap-3 text-sm text-slate-600">
               <span>{t('Discount (USD)')}</span>
@@ -377,6 +502,44 @@ export default function Sales() {
           onClose={() => setPayOpen(false)}
           onConfirm={completeSale}
         />
+      )}
+      {heldOpen && (
+        <Modal
+          title={t('Held sales')}
+          subtitle={t('Parked carts on this device. Resume one to continue the sale.')}
+          onClose={() => setHeldOpen(false)}
+          width="max-w-xl"
+          footer={<Button variant="secondary" onClick={() => setHeldOpen(false)}>{t('Close')}</Button>}
+        >
+          {held.length === 0 ? (
+            <div className="py-10 text-center text-sm text-slate-500">
+              <Archive size={34} className="mx-auto mb-3 text-slate-300" strokeWidth={1.4} />
+              {t('No held sales yet.')}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {held.map((h) => {
+                const count = (h.items ?? []).reduce((a, i) => a + i.qty, 0);
+                const value = (h.items ?? []).reduce((a, i) => a + i.price * i.qty, 0) - (h.discount || 0);
+                return (
+                  <div key={h.id} className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-semibold text-slate-900">{h.label || t('Held sale #{id}', { id: h.id })}</div>
+                      <div className="truncate text-xs text-slate-500">
+                        {t('{n} items · {time}', { n: count, time: fmtTime(h.createdAt) })}{h.customer?.name ? ` · ${h.customer.name}` : ''}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <span className="mr-1 text-sm font-bold text-slate-800">{usd(Math.max(0, value))}</span>
+                      <Button size="sm" variant="soft" icon={<Play size={14} />} onClick={() => resumeHeld(h)}>{t('Resume')}</Button>
+                      <button onClick={() => deleteHeld(h)} className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600" aria-label={t('Delete')}><Trash2 size={15} /></button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Modal>
       )}
       {receipt && <ReceiptModal receipt={receipt} settings={settings} onClose={() => setReceipt(null)} onNewSale={() => setReceipt(null)} />}
     </div>

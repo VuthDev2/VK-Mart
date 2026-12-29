@@ -28,9 +28,15 @@ import { Supplier } from './modules/suppliers/entities/supplier.entity';
 import { PurchaseOrder, PurchaseItem } from './modules/purchase-orders/entities/purchase-order.entity';
 import { Shift } from './modules/shifts/entities/shift.entity';
 import { Sale, SaleItem, Payment } from './modules/sales/entities/sale.entity';
+import { HeldSale } from './modules/sales/entities/held-sale.entity';
 import { StockMovement } from './modules/stock/entities/stock-movement.entity';
 import { Refund, RefundItem } from './modules/refunds/entities/refund.entity';
 import { AuditLog } from './modules/audit/entities/audit-log.entity';
+import { RefreshToken } from './modules/auth/entities/refresh-token.entity';
+import { Coupon } from './modules/coupons/entities/coupon.entity';
+import { CouponsModule } from './modules/coupons/coupons.module';
+import { AppController } from './app.controller';
+import { AppService } from './app.service';
 
 @Module({
   imports: [
@@ -44,9 +50,12 @@ import { AuditLog } from './modules/audit/entities/audit-log.entity';
       database: process.env.DATABASE_NAME ?? 'retailpoint',
       entities: [
         User, Setting, Category, Product, Customer, Supplier, PurchaseOrder, PurchaseItem,
-        Shift, Sale, SaleItem, Payment, StockMovement, Refund, RefundItem, AuditLog,
+        Shift, Sale, SaleItem, Payment, HeldSale, StockMovement, Refund, RefundItem, AuditLog,
+        RefreshToken, Coupon,
       ],
-      synchronize: true,
+      // Schema changes go through SQL migrations (npm run db:migrate).
+      // Set DATABASE_SYNCHRONIZE=true only for local experiments.
+      synchronize: process.env.DATABASE_SYNCHRONIZE === 'true',
     }),
     AuthModule,
     UsersModule,
@@ -58,6 +67,7 @@ import { AuditLog } from './modules/audit/entities/audit-log.entity';
     PurchaseOrdersModule,
     ShiftsModule,
     SalesModule,
+    CouponsModule,
     RefundsModule,
     StockModule,
     AuditModule,
@@ -65,5 +75,7 @@ import { AuditLog } from './modules/audit/entities/audit-log.entity';
     DashboardModule,
     SeedModule,
   ],
+  controllers: [AppController],
+  providers: [AppService],
 })
 export class AppModule {}

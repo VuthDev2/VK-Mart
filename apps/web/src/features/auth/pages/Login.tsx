@@ -1,30 +1,46 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
-import { Store, Lock, User, AlertCircle, Languages } from 'lucide-react';
+import { Store, Lock, User, AlertCircle, Languages, KeyRound } from 'lucide-react';
 import { Button } from '@/components/ui';
 import { errMsg } from '@/lib/format';
 import { useI18n } from '@/i18n';
 
 export default function Login() {
-  const { login } = useAuth();
+  const { login, loginWithPin } = useAuth();
   const { lang, setLang, t } = useI18n();
   const nav = useNavigate();
+  const [mode, setMode] = useState<'password' | 'pin'>('password');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [pin, setPin] = useState('');
   const [err, setErr] = useState('');
   const [loading, setLoading] = useState(false);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!username.trim() || !password) { setErr(t('Enter your username and password.')); return; }
-    setLoading(true); setErr('');
+    setErr('');
+    if (mode === 'password' && (!username.trim() || !password)) {
+      setErr(t('Enter your username and password.'));
+      return;
+    }
+    if (mode === 'pin' && !/^\d{4,8}$/.test(pin)) {
+      setErr(t('Enter your 4 to 8 digit PIN.'));
+      return;
+    }
+    setLoading(true);
     try {
-      await login(username.trim(), password);
+      if (mode === 'password') await login(username.trim(), password);
+      else await loginWithPin(pin);
       nav('/');
     } catch (e: any) {
-      setErr(e.response?.status === 401 ? t('Wrong username or password.') : t(errMsg(e)));
+      if (e.response?.status === 401) setErr(mode === 'pin' ? t('Wrong PIN.') : t('Wrong username or password.'));
+      else setErr(t(errMsg(e)));
     } finally { setLoading(false); }
+  };
+
+  const switchMode = (next: 'password' | 'pin') => {
+    setMode(next); setErr(''); setPin('');
   };
 
   return (
@@ -52,22 +68,48 @@ export default function Login() {
           </div>
         )}
         <form onSubmit={submit} className="space-y-4">
-          <div>
-            <label className="label" htmlFor="username">{t('Username')}</label>
-            <div className="relative">
-              <User size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input id="username" className="input pl-10" placeholder={t('Enter username')} value={username} onChange={(e) => setUsername(e.target.value)} autoFocus autoComplete="username" />
+          {mode === 'password' ? (
+            <>
+              <div>
+                <label className="label" htmlFor="username">{t('Username')}</label>
+                <div className="relative">
+                  <User size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input id="username" className="input pl-10" placeholder={t('Enter username')} value={username} onChange={(e) => setUsername(e.target.value)} autoFocus autoComplete="username" />
+                </div>
+              </div>
+              <div>
+                <label className="label" htmlFor="password">{t('Password')}</label>
+                <div className="relative">
+                  <Lock size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input id="password" className="input pl-10" type="password" placeholder={t('Enter password')} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
+                </div>
+              </div>
+            </>
+          ) : (
+            <div>
+              <label className="label" htmlFor="pin">{t('PIN')}</label>
+              <div className="relative">
+                <KeyRound size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  id="pin" className="input pl-10 text-lg tracking-[0.4em]" inputMode="numeric" autoComplete="off"
+                  placeholder="••••" maxLength={8} value={pin}
+                  onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
+                  autoFocus
+                />
+              </div>
             </div>
-          </div>
-          <div>
-            <label className="label" htmlFor="password">{t('Password')}</label>
-            <div className="relative">
-              <Lock size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input id="password" className="input pl-10" type="password" placeholder={t('Enter password')} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
-            </div>
-          </div>
-          <Button type="submit" size="lg" loading={loading} className="mt-2 w-full">{loading ? t('Signing in...') : t('Sign in')}</Button>
+          )}
+          <Button type="submit" size="lg" loading={loading} className="mt-2 w-full">
+            {loading ? t('Signing in...') : t('Sign in')}
+          </Button>
         </form>
+        <button
+          type="button"
+          onClick={() => switchMode(mode === 'password' ? 'pin' : 'password')}
+          className="mt-4 w-full text-center text-sm font-medium text-emerald-700 hover:text-emerald-800"
+        >
+          {mode === 'password' ? t('Use PIN instead') : t('Use username and password')}
+        </button>
         <div className="mt-6 space-y-1 text-center text-xs text-slate-400">
           <p>{t('Demo owner account')}: <span className="font-mono text-slate-500">admin / admin123</span></p>
           <p>{t('Demo cashier account')}: <span className="font-mono text-slate-500">cashier / cashier123</span></p>

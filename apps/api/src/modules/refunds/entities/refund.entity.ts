@@ -1,5 +1,5 @@
 import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, JoinColumn, OneToMany, CreateDateColumn } from 'typeorm';
-import { Sale } from '../../sales/entities/sale.entity';
+import { Currency, PaymentMethod, Sale } from '../../sales/entities/sale.entity';
 import { User } from '../../users/entities/user.entity';
 
 @Entity('refunds')
@@ -19,6 +19,12 @@ export class Refund {
 
   @Column({ type: 'int', comment: 'refund amount cents' })
   amount: number;
+
+  @Column({ type: 'enum', enum: PaymentMethod, default: PaymentMethod.CASH, comment: 'how the money went back' })
+  method: PaymentMethod;
+
+  @Column({ type: 'enum', enum: Currency, default: Currency.USD, comment: 'currency paid back; amount stays in USD cents' })
+  currency: Currency;
 
   @Column({ name: 'approved_by' })
   approvedById: number;

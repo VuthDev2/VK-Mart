@@ -37,3 +37,6 @@ Thumbs.db
 
 # Uploaded product images
 apps/api/uploads/
+
+# Database backups
+backups/

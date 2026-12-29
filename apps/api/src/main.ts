@@ -6,6 +6,16 @@ import { UPLOAD_ROOT } from './common/uploads';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  app.disable('x-powered-by');
+  // Basic security headers (no extra dependency needed).
+  app.use((_req: any, res: any, next: any) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+    next();
+  });
   app.useStaticAssets(UPLOAD_ROOT, { prefix: '/api/uploads/' });
   app.enableCors({
     origin: process.env.FRONTEND_URL ?? 'http://localhost:5173',

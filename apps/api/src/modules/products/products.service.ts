@@ -5,6 +5,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Product } from './entities/product.entity';
+import { Category } from '../categories/entities/category.entity';
 import { AuditService } from '../audit/audit.service';
 import { PRODUCT_IMAGE_DIR, PRODUCT_IMAGE_URL_PREFIX, ensureProductImageDir } from '../../common/uploads';
 
@@ -20,9 +21,13 @@ export function isAllowedProductImage(mimetype: string) {
 
 @Injectable()
 export class ProductsService {
-  constructor(@InjectRepository(Product) private repo: Repository<Product>, private audit: AuditService) {}
+  constructor(
+    @InjectRepository(Product) private repo: Repository<Product>,
+    @InjectRepository(Category) private categoryRepo: Repository<Category>,
+    private audit: AuditService,
+  ) {}
 
-  findAll(q?: { search?: string; category?: number; active?: string }) {
+  private query(q?: { search?: string; category?: number; active?: string }) {
     const qb = this.repo.createQueryBuilder('p')
       .leftJoinAndSelect('p.category', 'c');
     if (q?.search) {
@@ -30,7 +35,23 @@ export class ProductsService {
     }
     if (q?.category) qb.andWhere('p.categoryId = :c', { c: Number(q.category) });
     if (q?.active !== undefined) qb.andWhere('p.active = :a', { a: q.active === 'true' });
-    return qb.orderBy('p.name', 'ASC').getMany();
+    return qb;
+  }
+
+  findAll(q?: { search?: string; category?: number; active?: string }) {
+    return this.query(q).orderBy('p.name', 'ASC').getMany();
+  }
+
+  /** One page of products for the catalog screen. */
+  async findPage(q: { search?: string; category?: number; active?: string; page?: string; limit?: string }) {
+    const page = Math.max(1, parseInt(String(q?.page ?? '1'), 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(String(q?.limit ?? '25'), 10) || 25));
+    const [items, total] = await this.query(q)
+      .orderBy('p.name', 'ASC')
+      .skip((page - 1) * limit)
+      .take(limit)
+      .getManyAndCount();
+    return { items, total, page, limit };
   }
 
   findOne(id: number) { return this.repo.findOne({ where: { id }, relations: ['category'] }); }
@@ -127,21 +148,64 @@ export class ProductsService {
 
   lowStock() { return this.repo.createQueryBuilder('p').where('p.stock <= p.minStock AND p.active = true').orderBy('p.stock', 'ASC').getMany(); }
 
+  /**
+   * Bulk import from CSV rows. Prices and costs are decimal USD values
+   * (e.g. "1.25"); the backend stores cents. A category name is created
+   * when it does not exist yet.
+   */
   async importCsv(rows: any[]) {
-    const results: any[] = [];
-    for (const r of rows) {
+    if (!Array.isArray(rows) || rows.length === 0) throw new BadRequestException('CSV has no data rows');
+    if (rows.length > 500) throw new BadRequestException('Import at most 500 rows at a time');
+    const results: { row: number; name: string; ok: boolean; error?: string }[] = [];
+    const categories = new Map((await this.categoryRepo.find()).map((c) => [c.name.trim().toLowerCase(), c.id]));
+    let imported = 0;
+
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i] ?? {};
+      const name = String(r.name ?? '').trim();
       try {
-        if (!r.name || !r.price) { results.push({ row: r, ok: false, error: 'missing name/price' }); continue; }
+        if (!name) throw new BadRequestException('Name is required');
+        const priceRaw = String(r.price ?? '').trim();
+        const priceUsd = Number(priceRaw);
+        if (priceRaw === '' || !Number.isFinite(priceUsd) || priceUsd < 0) throw new BadRequestException('Price must be a number, e.g. 1.25');
+
+        let categoryId: number | null = null;
+        const catName = String(r.category ?? r.categoryName ?? '').trim();
+        if (catName) {
+          const key = catName.toLowerCase();
+          categoryId = categories.get(key) ?? null;
+          if (!categoryId) {
+            const saved = await this.categoryRepo.save(this.categoryRepo.create({ name: catName.slice(0, 100) }));
+            categoryId = saved.id;
+            categories.set(key, saved.id);
+          }
+        }
+
+        const costRaw = String(r.cost ?? '').trim();
+        const costUsd = costRaw === '' ? 0 : Number(costRaw);
+        if (!Number.isFinite(costUsd) || costUsd < 0) throw new BadRequestException('Cost must be zero or more');
+
+        const stock = r.stock === undefined || r.stock === '' ? 0 : Number(r.stock);
+        const minStock = r.minStock === undefined || r.minStock === '' ? 0 : Number(r.minStock);
+        if (!Number.isInteger(stock) || stock < 0) throw new BadRequestException('Stock must be a whole number, zero or more');
+        if (!Number.isInteger(minStock) || minStock < 0) throw new BadRequestException('Minimum stock must be a whole number, zero or more');
+
         await this.create({
-          name: r.name, barcode: r.barcode || null, price: Math.round(parseFloat(r.price) * 100),
-          cost: r.cost ? Math.round(parseFloat(r.cost) * 100) : 0,
-          stock: parseInt(r.stock ?? '0', 10), minStock: parseInt(r.minStock ?? '0', 10), active: true,
+          name,
+          barcode: String(r.barcode ?? '').trim() || null,
+          categoryId,
+          price: Math.round(priceUsd * 100),
+          cost: Math.round(costUsd * 100),
+          stock,
+          minStock,
+          active: true,
         });
-        results.push({ row: r, ok: true });
+        results.push({ row: i + 1, name, ok: true });
+        imported++;
       } catch (e: any) {
-        results.push({ row: r, ok: false, error: e.message });
+        results.push({ row: i + 1, name, ok: false, error: e.message });
       }
     }
-    return results;
+    return { imported, failed: rows.length - imported, results };
   }
 }

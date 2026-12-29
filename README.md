@@ -27,18 +27,19 @@ A full-stack web-based Point of Sale (POS) and inventory management system desig
 ### Point of Sale & Shifts
 - **Checkout & Barcode Scanning**: Fast item lookup by barcode or search, persistent cart state, and automatic tax/subtotal calculation.
 - **Dual-Currency & Payments**: Supports **Cash**, **KHQR**, **Card**, and **Split** payments in USD and KHR, with automatic change calculation (KHR rounded to the nearest 100).
-- **Receipts, Refunds & Voids**: Printable/reprintable receipts, full or partial refunds, and sale voids.
+- **Receipts, Refunds & Voids**: Printable/reprintable receipts, full or partial refunds (with refund method and currency), and sale voids. Cash refunds update the shift drawer in the currency paid.
 - **Shift Management**: Open and close cashier shifts with backend ownership checks and cash reconciliation.
 
 ### Inventory & Purchasing
 - **Catalog Management**: Products and categories with image uploads and bulk CSV import.
-- **Stock Control**: Stock adjustments, physical stock counts, movement history tracking, and low-stock alerts.
+- **Stock Control**: Stock adjustments, a physical stock count screen, movement history tracking, and low-stock alerts.
 - **Suppliers & Purchase Orders**: Manage suppliers, create purchase orders, and receive stock directly into inventory.
 
 ### Reporting & Administration
 - **Reports & Analytics**: Dashboard overview, X/Z shift reports, sales by product and cashier, and CSV export.
 - **Customers**: Customer directory and purchase tracking.
 - **Role-Based Access Control (RBAC)**: JWT authentication with `CASHIER`, `MANAGER`, and `OWNER` roles enforced on the API.
+- **Sessions**: Short-lived access tokens with rotating refresh tokens, server-side logout, and PIN sign-in for shared terminals. Every user can change their own password.
 - **Audit & Localization**: System settings, user management, audit logs, and an instant **English / Khmer** language toggle.
 
 ---
@@ -135,7 +136,12 @@ DATABASE_PORT=5432
 DATABASE_USER=macos
 DATABASE_PASSWORD=
 DATABASE_NAME=retailpoint
+# Keep false. Schema changes use SQL migrations (npm run db:migrate).
+DATABASE_SYNCHRONIZE=false
 JWT_SECRET=change-me-in-production-please
+# Access token lifetime. The web app refreshes it automatically.
+JWT_EXPIRES_IN=15m
+REFRESH_TOKEN_DAYS=30
 FRONTEND_URL=http://localhost:5173
 ```
 
@@ -153,19 +159,37 @@ docker compose up -d db
 psql -U macos -d postgres -c "CREATE DATABASE retailpoint;"
 ```
 
-### 5. Run the application
+### 5. Create the database tables
 
-Start the backend API and frontend dev server in separate terminals from the repository root:
+Run the SQL migrations once, and again after any update that adds a migration:
 
 ```bash
-# Terminal 1: Start NestJS API (http://localhost:3000/api)
-npm run dev:api
-
-# Terminal 2: Start Vite dev server (http://localhost:5173)
-npm run dev:web
+npm run db:migrate
 ```
 
-On first startup, the backend automatically synchronizes the database schema and seeds demo data along with the default owner account.
+Migrations live in `apps/api/src/database/migrations/`. Applied files are recorded in the `schema_migrations` table, so running the command again is safe. The API no longer changes the schema on startup (`DATABASE_SYNCHRONIZE=false`).
+
+On first startup, the API seeds the owner account, settings and demo products when the tables are empty.
+
+### 6. Run the application
+
+Start both servers with one command from the repository root:
+
+```bash
+npm run dev
+```
+
+API: http://localhost:3000/api · Web: http://localhost:5173
+
+Or start them in separate terminals:
+
+```bash
+# Terminal 1: NestJS API
+npm run dev:api
+
+# Terminal 2: Vite dev server
+npm run dev:web
+```
 
 ---
 
@@ -175,13 +199,55 @@ All commands can be run from the repository root:
 
 | Script | Description |
 | --- | --- |
+| `npm run dev` | Start the API and web dev servers together |
 | `npm run dev:api` | Start the NestJS API in watch mode |
 | `npm run dev:web` | Start the Vite frontend dev server |
+| `npm run db:migrate` | Apply pending SQL migrations |
+| `npm run db:backup` | Save a plain-SQL backup to `backups/` |
+| `npm run db:restore -- backups/<file>.sql` | Restore a backup file |
 | `npm run build` | Build both `apps/api` and `apps/web` |
 | `npm run build:api` | Build the backend API |
 | `npm run build:web` | Type-check and build the frontend |
 | `npm run lint` | Run Oxlint across both apps |
 | `npm test` | Run backend unit tests with Vitest |
+
+---
+
+## Database, Backups and Migrations
+
+- **Migrations:** SQL files in `apps/api/src/database/migrations/`. Add a new numbered file for every schema change. The API starts with `synchronize: false`.
+- **Backup:** `npm run db:backup` runs `pg_dump` and writes `backups/<database>-<timestamp>.sql` (the `backups/` folder is ignored by git). `pg_dump` must be installed (PostgreSQL client tools).
+- **Restore:** `npm run db:restore -- backups/<file>.sql` runs `psql` on the configured database.
+- **Schedule:** run backups from cron, a task scheduler, or your hosting provider. The scripts use the settings in `apps/api/.env`.
+
+---
+
+## Security Notes
+
+- Request bodies are validated with DTO classes (`class-validator`); unknown fields are removed.
+- Login is rate limited: 8 failed tries per IP and username in 15 minutes, then HTTP 429. This is in memory, so it applies per API instance.
+- Security headers are set on every API response; `x-powered-by` is off.
+- Access tokens expire after `JWT_EXPIRES_IN` (default `15m`). The web app renews them with a refresh token (default 30 days, `REFRESH_TOKEN_DAYS`). Refresh tokens are stored hashed and rotate on each use.
+- `POST /auth/logout` revokes the refresh token. A password change revokes all refresh tokens for that user.
+- PIN sign-in uses the same lockout as username login (8 failed tries per IP in 15 minutes).
+- Change `admin123` and `JWT_SECRET` before production use.
+
+---
+
+## Production with Docker
+
+`docker-compose.yml` runs PostgreSQL, the API and the web app (nginx, which also proxies `/api` to the API):
+
+```bash
+docker compose up -d --build
+```
+
+- Web: http://localhost:8080
+- API: http://localhost:3000/api
+
+The API container runs pending migrations before it starts. Set `JWT_SECRET` and `FRONTEND_URL` in the environment (or a `.env` file next to `docker-compose.yml`) before exposing it. Uploaded product images are kept in the `api_uploads` volume.
+
+CI (`.github/workflows/ci.yml`) runs lint, unit tests and both builds on pushes and pull requests.
 
 ---
 
@@ -205,4 +271,6 @@ Planned enhancements for future releases:
 - Coupons and promotional discounts
 - Customer loyalty points
 - Offline sale retry queue (cart persistence is already in `localStorage`)
-- Hardware integration for KHQR, card terminals, barcode scanners, and thermal receipt printers
+- Real KHQR / card payment gateway integration (payments are recorded manually today)
+- Thermal receipt printer driver (receipts print through the browser today)
+- Camera or Bluetooth barcode scanning (USB keyboard scanners work today)

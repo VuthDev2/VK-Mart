@@ -45,6 +45,15 @@ export class Sale {
   @Column({ type: 'int', default: 0, comment: 'discount cents' })
   discount: number;
 
+  @Column({ name: 'coupon_id', type: 'int', nullable: true })
+  couponId: number | null;
+
+  @Column({ name: 'coupon_code', type: 'varchar', length: 40, nullable: true })
+  couponCode: string | null;
+
+  @Column({ name: 'coupon_discount', type: 'int', default: 0, comment: 'coupon discount cents, included in discount' })
+  couponDiscount: number;
+
   @Column({ type: 'int', default: 0, comment: 'tax cents' })
   tax: number;
 

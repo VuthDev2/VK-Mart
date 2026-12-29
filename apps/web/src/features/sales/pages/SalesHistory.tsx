@@ -7,6 +7,8 @@ import { errMsg, fmtDateTime, usd } from '@/lib/format';
 import { useI18n } from '@/i18n';
 import { Eye, Printer, RotateCcw, Ban, Search } from 'lucide-react';
 
+const PAGE_SIZE = 25;
+
 export default function SalesHistory() {
   const { user } = useAuth();
   const { t } = useI18n();
@@ -22,25 +24,30 @@ export default function SalesHistory() {
   const [receipt, setReceipt] = useState<any>(null);
   const [refundSale, setRefundSale] = useState<any>(null);
   const [voidSale, setVoidSale] = useState<any>(null);
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
 
-  const load = async () => {
-    setLoading(true); setError('');
+  const load = async (targetPage = page, silent = false) => {
+    if (!silent) setLoading(true);
+    setError('');
     try {
       const [s, st] = await Promise.all([
-        api.get('/sales', { params: { receipt: receiptQuery || undefined, from: from || undefined, to: to || undefined } }),
+        api.get('/sales', { params: { receipt: receiptQuery || undefined, from: from || undefined, to: to || undefined, page: targetPage, limit: PAGE_SIZE } }),
         api.get('/settings'),
       ]);
-      setSales(s.data); setSettings(st.data);
+      const items = s.data.items ?? [];
+      setSales(items);
+      setTotal(s.data.total ?? items.length);
+      setPage(targetPage);
+      setSettings(st.data);
+      if (detail) setDetail(items.find((x: any) => x.id === detail.id) ?? null);
     } catch (e) { setError(errMsg(e)); }
-    finally { setLoading(false); }
+    finally { if (!silent) setLoading(false); }
   };
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(1); }, []);
 
-  const refresh = async () => {
-    const s = await api.get('/sales', { params: { receipt: receiptQuery || undefined, from: from || undefined, to: to || undefined } });
-    setSales(s.data);
-    if (detail) setDetail(s.data.find((x: any) => x.id === detail.id) ?? null);
-  };
+  const refresh = async () => { await load(page, true); };
+  const lastPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   return (
     <div className="p-4 lg:p-8">
@@ -53,7 +60,7 @@ export default function SalesHistory() {
             <label className="label">{t('Receipt number')}</label>
             <div className="relative">
               <Search size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input className="input pl-10" placeholder="e.g. RP-20261228-0001" value={receiptQuery} onChange={(e) => setReceiptQuery(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && load()} />
+              <input className="input pl-10" placeholder="e.g. RP-20261228-0001" value={receiptQuery} onChange={(e) => setReceiptQuery(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && load(1)} />
             </div>
           </div>
           <div className="w-full md:w-44">
@@ -64,8 +71,8 @@ export default function SalesHistory() {
             <label className="label">{t('To')}</label>
             <input type="date" className="input" value={to} onChange={(e) => setTo(e.target.value)} />
           </div>
-          <Button onClick={load} icon={<Search size={16} />}>{t('Search')}</Button>
-          <Button variant="secondary" onClick={() => { setReceiptQuery(''); setFrom(''); setTo(''); setTimeout(load, 0); }}>{t('Reset')}</Button>
+          <Button onClick={() => load(1)} icon={<Search size={16} />}>{t('Search')}</Button>
+          <Button variant="secondary" onClick={() => { setReceiptQuery(''); setFrom(''); setTo(''); setTimeout(() => load(1), 0); }}>{t('Reset')}</Button>
         </div>
       </div>
 
@@ -113,6 +120,16 @@ export default function SalesHistory() {
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+        {total > PAGE_SIZE && (
+          <div className="flex flex-col items-center justify-between gap-3 border-t border-slate-100 px-5 py-3 text-xs text-slate-500 sm:flex-row">
+            <span>{t('Showing {from}–{to} of {total}', { from: (page - 1) * PAGE_SIZE + 1, to: Math.min(page * PAGE_SIZE, total), total })}</span>
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="secondary" disabled={loading || page <= 1} onClick={() => load(page - 1)}>{t('Previous')}</Button>
+              <span>{t('Page {page} of {pages}', { page, pages: lastPage })}</span>
+              <Button size="sm" variant="secondary" disabled={loading || page >= lastPage} onClick={() => load(page + 1)}>{t('Next')}</Button>
+            </div>
           </div>
         )}
       </div>
@@ -202,9 +219,12 @@ function RefundModal({ sale, onClose, onDone }: { sale: any; onClose: () => void
   const [qtys, setQtys] = useState<Record<number, number>>({});
   const [resell, setResell] = useState<Record<number, boolean>>({});
   const [reason, setReason] = useState('');
+  const [method, setMethod] = useState('CASH');
+  const [currency, setCurrency] = useState('USD');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
+  const rate = Number(sale.exchangeRate) || 4100;
   const ratio = sale.subtotal - sale.discount > 0 ? sale.total / (sale.subtotal - sale.discount) : 1;
   const estimate = sale.items.reduce((sum: number, it: any) => sum + Math.round(it.price * (qtys[it.id] ?? 0) * ratio), 0);
 
@@ -217,7 +237,7 @@ function RefundModal({ sale, onClose, onDone }: { sale: any; onClose: () => void
     if (!reason.trim()) { setError(t('Enter the refund reason.')); return; }
     setLoading(true);
     try {
-      await api.post('/refunds', { saleId: sale.id, reason: reason.trim(), items });
+      await api.post('/refunds', { saleId: sale.id, reason: reason.trim(), method, currency, items });
       await onDone();
     } catch (e) { setError(errMsg(e)); }
     finally { setLoading(false); }
@@ -273,6 +293,21 @@ function RefundModal({ sale, onClose, onDone }: { sale: any; onClose: () => void
             })}
           </tbody>
         </table>
+      </div>
+      <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <Field label={t('Refund method')} hint={t('How the money goes back to the customer.')}>
+          <select className="input" value={method} onChange={(e) => setMethod(e.target.value)}>
+            <option value="CASH">{t('Cash')}</option>
+            <option value="KHQR">KHQR</option>
+            <option value="CARD">{t('Card')}</option>
+          </select>
+        </Field>
+        <Field label={t('Refund currency')} hint={method === 'CASH' ? t('Cash refunds are taken from the shift drawer.') : t('Bank refunds do not change the cash drawer.')}>
+          <select className="input" value={currency} onChange={(e) => setCurrency(e.target.value)} disabled={method !== 'CASH'}>
+            <option value="USD">USD · {usd(estimate)}</option>
+            <option value="KHR">KHR · {Math.round((estimate / 100) * rate).toLocaleString()} ៛</option>
+          </select>
+        </Field>
       </div>
       <div className="mt-4">
         <Field label={t('Refund reason')} hint={t('The refund total includes the VAT charged on the original sale.')}>

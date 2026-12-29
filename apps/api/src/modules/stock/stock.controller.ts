@@ -1,5 +1,6 @@
 import { Controller, Get, Post, Body, Query, UseGuards, Request } from '@nestjs/common';
 import { StockService } from './stock.service';
+import { AdjustStockDto, StockCountDto } from './dto/stock.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -9,6 +10,6 @@ import { Roles } from '../../common/decorators/roles.decorator';
 export class StockController {
   constructor(private svc: StockService) {}
   @Get('movements') movements(@Query('productId') pid: string) { return this.svc.movements(pid ? +pid : undefined); }
-  @Post('adjustments') @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') adjust(@Body() body: any, @Request() req: any) { return this.svc.adjust(body, req.user.id); }
-  @Post('count') @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') count(@Body() body: any, @Request() req: any) { return this.svc.countApply(body.items, req.user.id); }
+  @Post('adjustments') @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') adjust(@Body() body: AdjustStockDto, @Request() req: any) { return this.svc.adjust(body, req.user.id); }
+  @Post('count') @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') count(@Body() body: StockCountDto, @Request() req: any) { return this.svc.countApply(body.items, req.user.id); }
 }

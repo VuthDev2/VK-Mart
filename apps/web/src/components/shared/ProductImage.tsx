@@ -20,6 +20,8 @@ export default function ProductImage({ src, alt, className = '' }: Props) {
     <img
       src={finalSrc}
       alt={alt}
+      width={640}
+      height={640}
       loading="lazy"
       decoding="async"
       draggable={false}

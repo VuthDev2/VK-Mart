@@ -3,7 +3,7 @@ import api from '@/services/api';
 import { Badge, Button, Card, EmptyState, ErrorBanner, Field, Modal, PageHeader, Spinner } from '@/components/ui';
 import { errMsg, fmtDateTime, usd } from '@/lib/format';
 import { useI18n } from '@/i18n';
-import { AlertTriangle, ArrowDownUp, Boxes, History, Plus, Minus } from 'lucide-react';
+import { AlertTriangle, ArrowDownUp, Boxes, History, Plus, Minus, ClipboardList } from 'lucide-react';
 
 export default function Inventory() {
   const { t } = useI18n();
@@ -16,6 +16,12 @@ export default function Inventory() {
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState('');
+  const [countOpen, setCountOpen] = useState(false);
+  const [counts, setCounts] = useState<Record<number, string>>({});
+  const [countSearch, setCountSearch] = useState('');
+  const [countError, setCountError] = useState('');
+  const [countSaving, setCountSaving] = useState(false);
+  const [countSaved, setCountSaved] = useState(0);
 
   const load = async () => {
     setLoading(true); setError('');
@@ -56,12 +62,44 @@ export default function Inventory() {
 
   const selected = products.find((p) => String(p.id) === form.productId);
 
+  const openCount = () => {
+    setCounts({}); setCountSearch(''); setCountError(''); setCountSaved(0); setCountOpen(true);
+  };
+
+  const countRows = useMemo(() => {
+    const q = countSearch.trim().toLowerCase();
+    if (!q) return products;
+    return products.filter((p) => p.name.toLowerCase().includes(q) || (p.barcode ?? '').toLowerCase().includes(q));
+  }, [products, countSearch]);
+
+  const enteredCounts = Object.values(counts).filter((v) => v !== '').length;
+
+  const saveCount = async () => {
+    setCountError('');
+    const items = products
+      .filter((p) => counts[p.id] !== undefined && counts[p.id] !== '')
+      .map((p) => ({ productId: p.id, actual: Number(counts[p.id]) }));
+    const invalid = items.find((i) => !Number.isInteger(i.actual) || i.actual < 0);
+    if (invalid) { setCountError(t('Counted quantities must be whole numbers, zero or more.')); return; }
+    if (items.length === 0) { setCountError(t('Enter at least one counted quantity.')); return; }
+    setCountSaving(true);
+    try {
+      await api.post('/stock/count', { items });
+      setCountSaved(items.length);
+      await load();
+    } catch (e) { setCountError(errMsg(e)); }
+    finally { setCountSaving(false); }
+  };
+
   return (
     <div className="p-4 lg:p-8">
       <PageHeader
         title={t('Inventory')}
         subtitle={t('Stock levels, adjustments and movement history')}
-        actions={<Button icon={<ArrowDownUp size={16} />} onClick={() => openAdjust()}>{t('Adjust stock')}</Button>}
+        actions={<>
+          <Button variant="secondary" icon={<ClipboardList size={16} />} onClick={openCount}>{t('Stock count')}</Button>
+          <Button icon={<ArrowDownUp size={16} />} onClick={() => openAdjust()}>{t('Adjust stock')}</Button>
+        </>}
       />
       <ErrorBanner message={error} />
 
@@ -159,6 +197,75 @@ export default function Inventory() {
           )}
         </Card>
       </div>
+
+      {countOpen && (
+        <Modal
+          title={t('Stock count')}
+          subtitle={t('Enter the quantity you counted for each product. Only filled rows are saved.')}
+          onClose={() => setCountOpen(false)}
+          width="max-w-3xl"
+          footer={countSaved > 0 ? (
+            <Button onClick={() => setCountOpen(false)}>{t('Close')}</Button>
+          ) : (
+            <>
+              <Button variant="secondary" onClick={() => setCountOpen(false)} disabled={countSaving}>{t('Cancel')}</Button>
+              <Button loading={countSaving} onClick={saveCount}>{t('Save count ({n} rows)', { n: enteredCounts })}</Button>
+            </>
+          )}
+        >
+          {countSaved > 0 ? (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+              {t('Saved stock counts for {n} product(s).', { n: countSaved })}
+            </div>
+          ) : (
+            <>
+              <ErrorBanner message={countError} />
+              <input className="input mb-3" placeholder={t('Search product or barcode...')} value={countSearch} onChange={(e) => setCountSearch(e.target.value)} />
+              <div className="overflow-hidden rounded-xl border border-slate-200">
+                <div className="max-h-[420px] overflow-auto scrollbar">
+                  <table className="w-full text-sm">
+                    <thead className="sticky top-0 bg-slate-50/95 backdrop-blur">
+                      <tr className="border-b border-slate-100 text-left text-xs text-slate-500">
+                        <th className="px-4 py-2.5 font-medium">{t('Product')}</th>
+                        <th className="px-4 py-2.5 text-right font-medium">{t('In system')}</th>
+                        <th className="px-4 py-2.5 text-center font-medium">{t('Counted')}</th>
+                        <th className="px-4 py-2.5 text-right font-medium">{t('Difference')}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-50">
+                      {countRows.map((p) => {
+                        const raw = counts[p.id] ?? '';
+                        const diff = raw === '' || !Number.isInteger(+raw) ? null : Math.round(+raw) - p.stock;
+                        return (
+                          <tr key={p.id} className="hover:bg-slate-50/60">
+                            <td className="px-4 py-2.5">
+                              <div className="font-medium text-slate-800">{p.name}</div>
+                              <div className="text-xs text-slate-400">{p.barcode ?? p.category?.name ?? t('Uncategorized')}</div>
+                            </td>
+                            <td className="px-4 py-2.5 text-right text-slate-600">{p.stock}</td>
+                            <td className="px-4 py-2.5 text-center">
+                              <input
+                                type="number" min={0} step={1} inputMode="numeric"
+                                className="h-9 w-24 rounded-lg border border-slate-200 px-2 text-center text-sm outline-none focus:border-emerald-500"
+                                value={raw} placeholder={String(p.stock)}
+                                onChange={(e) => setCounts({ ...counts, [p.id]: e.target.value })}
+                              />
+                            </td>
+                            <td className={`px-4 py-2.5 text-right font-semibold ${diff === null ? 'text-slate-400' : diff === 0 ? 'text-slate-500' : diff > 0 ? 'text-emerald-600' : 'text-red-600'}`}>
+                              {diff === null ? '—' : diff > 0 ? `+${diff}` : diff}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {countRows.length === 0 && <tr><td colSpan={4}><EmptyState title={t('No products found')} /></td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          )}
+        </Modal>
+      )}
 
       {modal && (
         <Modal

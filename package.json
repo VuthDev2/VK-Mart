@@ -7,8 +7,12 @@
     "packages/*"
   ],
   "scripts": {
+    "dev": "node scripts/dev.mjs",
     "dev:api": "npm --workspace apps/api run start:dev",
     "dev:web": "npm --workspace apps/web run dev",
+    "db:migrate": "node apps/api/scripts/migrate.mjs",
+    "db:backup": "node apps/api/scripts/db-backup.mjs",
+    "db:restore": "node apps/api/scripts/db-restore.mjs",
     "build": "npm --workspace apps/api run build && npm --workspace apps/web run build",
     "build:api": "npm --workspace apps/api run build",
     "build:web": "npm --workspace apps/web run build",

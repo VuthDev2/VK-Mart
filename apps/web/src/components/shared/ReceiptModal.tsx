@@ -41,7 +41,8 @@ export function ReceiptBody({ receipt, settings }: { receipt: any; settings: any
       <div className="my-2.5 border-t border-dashed border-slate-400" />
       <div className="space-y-0.5">
         <div className="flex justify-between"><span>{t('Subtotal')}</span><span>{usd(receipt.subtotal)}</span></div>
-        {receipt.discount > 0 && <div className="flex justify-between"><span>{t('Discount')}</span><span>-{usd(receipt.discount)}</span></div>}
+        {receipt.discount - (receipt.couponDiscount ?? 0) > 0 && <div className="flex justify-between"><span>{t('Discount')}</span><span>-{usd(receipt.discount - (receipt.couponDiscount ?? 0))}</span></div>}
+        {(receipt.couponDiscount ?? 0) > 0 && <div className="flex justify-between"><span>{t('Coupon {code}', { code: receipt.couponCode ?? '' })}</span><span>-{usd(receipt.couponDiscount)}</span></div>}
         <div className="flex justify-between"><span>VAT ({vatPct}%)</span><span>{usd(receipt.tax)}</span></div>
         <div className="mt-1 flex justify-between border-t border-slate-300 pt-1 text-[13px] font-bold"><span>{t('TOTAL')}</span><span>{usd(receipt.total)}</span></div>
         <div className="flex justify-between text-[10px] text-slate-600"><span>{t('In Riel')}</span><span>{khr(receipt.totalKhr ?? Math.round((receipt.total / 100) * rate))}</span></div>
