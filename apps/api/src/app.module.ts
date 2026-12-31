@@ -23,18 +23,24 @@ import { User } from './modules/users/entities/user.entity';
 import { Setting } from './modules/settings/entities/setting.entity';
 import { Category } from './modules/categories/entities/category.entity';
 import { Product } from './modules/products/entities/product.entity';
+import { ProductUnit } from './modules/products/entities/product-unit.entity';
 import { Customer } from './modules/customers/entities/customer.entity';
 import { Supplier } from './modules/suppliers/entities/supplier.entity';
-import { PurchaseOrder, PurchaseItem } from './modules/purchase-orders/entities/purchase-order.entity';
+import { PurchaseOrder, PurchaseItem, SupplierPayment } from './modules/purchase-orders/entities/purchase-order.entity';
 import { Shift } from './modules/shifts/entities/shift.entity';
 import { Sale, SaleItem, Payment } from './modules/sales/entities/sale.entity';
 import { HeldSale } from './modules/sales/entities/held-sale.entity';
 import { StockMovement } from './modules/stock/entities/stock-movement.entity';
+import { StockBatch } from './modules/stock/entities/stock-batch.entity';
 import { Refund, RefundItem } from './modules/refunds/entities/refund.entity';
 import { AuditLog } from './modules/audit/entities/audit-log.entity';
 import { RefreshToken } from './modules/auth/entities/refresh-token.entity';
 import { Coupon } from './modules/coupons/entities/coupon.entity';
 import { CouponsModule } from './modules/coupons/coupons.module';
+import { PettyCashExpense } from './modules/accounting/entities/petty-cash-expense.entity';
+import { AccountingModule } from './modules/accounting/accounting.module';
+import { Promotion } from './modules/promotions/entities/promotion.entity';
+import { PromotionsModule } from './modules/promotions/promotions.module';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 
@@ -49,9 +55,9 @@ import { AppService } from './app.service';
       password: process.env.DATABASE_PASSWORD ?? '',
       database: process.env.DATABASE_NAME ?? 'retailpoint',
       entities: [
-        User, Setting, Category, Product, Customer, Supplier, PurchaseOrder, PurchaseItem,
-        Shift, Sale, SaleItem, Payment, HeldSale, StockMovement, Refund, RefundItem, AuditLog,
-        RefreshToken, Coupon,
+        User, Setting, Category, Product, ProductUnit, Customer, Supplier, PurchaseOrder, PurchaseItem, SupplierPayment,
+        Shift, Sale, SaleItem, Payment, HeldSale, StockMovement, StockBatch, Refund, RefundItem, AuditLog,
+        RefreshToken, Coupon, PettyCashExpense, Promotion,
       ],
       // Schema changes go through SQL migrations (npm run db:migrate).
       // Set DATABASE_SYNCHRONIZE=true only for local experiments.
@@ -73,6 +79,8 @@ import { AppService } from './app.service';
     AuditModule,
     ReportsModule,
     DashboardModule,
+    AccountingModule,
+    PromotionsModule,
     SeedModule,
   ],
   controllers: [AppController],

@@ -45,6 +45,16 @@ export class AuthService implements OnModuleInit {
     return this.issueSession(user);
   }
 
+  /** Verify a Manager/Owner PIN for an in-screen override without changing the active session. */
+  async verifyManagerPin(pin: string) {
+    const user = await this.users.findOne({ where: { pin } });
+    if (!user || !user.active) throw new UnauthorizedException('Invalid manager PIN.');
+    if (![Role.MANAGER, Role.OWNER].includes(user.role)) {
+      throw new UnauthorizedException('PIN does not belong to a Manager or Owner.');
+    }
+    return { managerId: user.id, name: user.name, role: user.role };
+  }
+
   /** Exchange a valid refresh token for a new access token and a rotated refresh token. */
   async refresh(refreshToken: string) {
     const row = await this.refreshTokens.findOne({

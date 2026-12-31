@@ -8,6 +8,10 @@ export class SaleItemDto {
   productId: number;
 
   @IsOptional()
+  @IsInt()
+  unitId?: number | null;
+
+  @IsOptional()
   @IsString()
   @MaxLength(200)
   name?: string;
@@ -19,7 +23,7 @@ export class SaleItemDto {
 
 export class SalePaymentDto {
   @Transform(({ value }) => (typeof value === 'string' ? value.toUpperCase() : value))
-  @IsIn(['CASH', 'KHQR', 'CARD'])
+  @IsIn(['CASH', 'KHQR', 'CARD', 'CREDIT'])
   method: string;
 
   @Transform(({ value }) => (typeof value === 'string' ? value.toUpperCase() : value))
@@ -64,6 +68,21 @@ export class CreateSaleDto {
   @IsString()
   @MaxLength(64)
   idempotencyKey?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(16)
+  managerPin?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  overrideReason?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  loyaltyPointsRedeemed?: number;
 }
 
 export class VoidSaleDto {

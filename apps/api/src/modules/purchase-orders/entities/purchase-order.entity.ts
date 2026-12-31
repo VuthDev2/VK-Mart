@@ -31,11 +31,26 @@ export class PurchaseOrder {
   @Column({ name: 'created_by' })
   createdById: number;
 
+  @Column({ name: 'payment_status', length: 20, default: 'UNPAID' })
+  paymentStatus: 'UNPAID' | 'PARTIAL' | 'PAID';
+
+  @Column({ name: 'paid_amount', type: 'int', default: 0 })
+  paidAmount: number;
+
+  @Column({ name: 'due_date', type: 'date', nullable: true })
+  dueDate: string | null;
+
+  @Column({ name: 'invoice_no', type: 'varchar', length: 80, nullable: true })
+  invoiceNo: string | null;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 
   @OneToMany(() => PurchaseItem, (i) => i.purchaseOrder, { cascade: true })
   items: PurchaseItem[];
+
+  @OneToMany(() => SupplierPayment, (p) => p.purchaseOrder)
+  payments: SupplierPayment[];
 }
 
 @Entity('purchase_items')
@@ -61,4 +76,38 @@ export class PurchaseItem {
 
   @Column({ type: 'int', comment: 'cost in cents' })
   cost: number;
+
+  @Column({ name: 'batch_no', type: 'varchar', length: 60, nullable: true })
+  batchNo: string | null;
+
+  @Column({ name: 'expiry_date', type: 'date', nullable: true })
+  expiryDate: string | null;
+}
+
+@Entity('supplier_payments')
+export class SupplierPayment {
+  @PrimaryGeneratedColumn()
+  id: number;
+
+  @ManyToOne(() => PurchaseOrder, (po) => po.payments, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'po_id' })
+  purchaseOrder: PurchaseOrder;
+
+  @Column({ name: 'po_id' })
+  poId: number;
+
+  @Column({ type: 'int' })
+  amount: number;
+
+  @Column({ length: 20, default: 'CASH' })
+  method: string;
+
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  reference: string | null;
+
+  @Column({ name: 'paid_by', type: 'int', nullable: true })
+  paidBy: number | null;
+
+  @CreateDateColumn({ name: 'paid_at' })
+  paidAt: Date;
 }

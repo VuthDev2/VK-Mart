@@ -81,6 +81,18 @@ export class Sale {
   @Column({ name: 'idempotency_key', type: 'varchar', length: 64, nullable: true, unique: true })
   idempotencyKey: string | null;
 
+  @Column({ name: 'manager_override_by', type: 'int', nullable: true })
+  managerOverrideBy: number | null;
+
+  @Column({ name: 'override_reason', type: 'varchar', length: 200, nullable: true })
+  overrideReason: string | null;
+
+  @Column({ name: 'loyalty_points_earned', type: 'int', default: 0 })
+  loyaltyPointsEarned: number;
+
+  @Column({ name: 'loyalty_points_redeemed', type: 'int', default: 0 })
+  loyaltyPointsRedeemed: number;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 
@@ -112,6 +124,15 @@ export class SaleItem {
   @Column({ type: 'int', comment: 'price at time of sale cents' })
   price: number;
 
+  @Column({ name: 'cost_price', type: 'int', default: 0, comment: 'cost snapshot at sale cents' })
+  costPrice: number;
+
+  @Column({ name: 'unit_name', type: 'varchar', length: 40, nullable: true })
+  unitName: string | null;
+
+  @Column({ name: 'unit_qty', type: 'int', default: 1 })
+  unitQty: number;
+
   @Column({ type: 'int' })
   qty: number;
 
@@ -123,6 +144,7 @@ export enum PaymentMethod {
   CASH = 'CASH',
   KHQR = 'KHQR',
   CARD = 'CARD',
+  CREDIT = 'CREDIT',
 }
 
 export enum Currency {

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
-import { Store, Lock, User, AlertCircle, Languages, KeyRound } from 'lucide-react';
+import { Lock, User, AlertCircle, Languages, KeyRound } from 'lucide-react';
 import { Button } from '@/components/ui';
 import { errMsg } from '@/lib/format';
 import { useI18n } from '@/i18n';
@@ -56,9 +56,7 @@ export default function Login() {
       </button>
       <div className="card animate-in relative w-full max-w-md p-8 sm:p-10">
         <div className="mb-8 flex flex-col items-center text-center">
-          <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-600 text-white shadow-lg shadow-emerald-600/25">
-            <Store size={28} strokeWidth={2.1} />
-          </div>
+          <img src="/logo.png" alt="VK Mart" className="mb-4 h-16 w-16 rounded-2xl border border-slate-100 bg-white object-contain p-1.5 shadow-md" />
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">VK Mart POS</h1>
           <p className="mt-1 text-sm text-slate-500">{t('Sign in to start your shift')}</p>
         </div>

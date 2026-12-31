@@ -1,5 +1,6 @@
-import { Controller, Get, Put, Body, UseGuards } from '@nestjs/common';
-import { SettingsService } from './settings.service';
+import { BadRequestException, Body, Controller, Get, Patch, Post, Put, Request, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { SettingsService, isAllowedLogoImage } from './settings.service';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -11,10 +12,50 @@ export class SettingsController {
 
   @Get()
   @UseGuards(JwtAuthGuard)
-  get() { return this.svc.get(); }
+  get() {
+    return this.svc.get();
+  }
 
   @Put()
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('OWNER')
-  update(@Body() body: UpdateSettingsDto) { return this.svc.update(body as any); }
+  updatePut(@Body() body: UpdateSettingsDto, @Request() req: any) {
+    return this.svc.update(body as any, req.user?.id ?? null);
+  }
+
+  @Patch()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('OWNER')
+  updatePatch(@Body() body: UpdateSettingsDto, @Request() req: any) {
+    return this.svc.update(body as any, req.user?.id ?? null);
+  }
+
+  @Post('test-print')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('OWNER')
+  testPrint(@Body() body: { paperWidth?: string; mode?: string }, @Request() req: any) {
+    return this.svc.testPrint(body, req.user?.id ?? null);
+  }
+
+  @Post('logo')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('OWNER')
+  @UseInterceptors(FileInterceptor('image', {
+    limits: { fileSize: 2 * 1024 * 1024, files: 1 },
+    fileFilter: (_req, file, cb) =>
+      cb(
+        isAllowedLogoImage(file.mimetype) ? null : new BadRequestException('Logo must be a JPG, PNG or WebP file.'),
+        isAllowedLogoImage(file.mimetype),
+      ),
+  }))
+  uploadLogo(@UploadedFile() file: any, @Request() req: any) {
+    return this.svc.uploadLogo(file, req.user?.id ?? null);
+  }
+
+  @Get('history')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('OWNER')
+  history() {
+    return this.svc.history();
+  }
 }

@@ -8,16 +8,22 @@ import ProductImage from '@/components/shared/ProductImage';
 import { errMsg, fmtTime, newIdempotencyKey, usd, usdToCents, khr } from '@/lib/format';
 import { useI18n } from '@/i18n';
 import { useOnlineStatus } from '@/hooks/useOnlineStatus';
+import { QrCodeSvg } from '@/components/shared/QrCodeSvg';
+import { ManagerPinModal } from '@/components/shared/ManagerPinModal';
+import { buildKhqrPayload, parseScaleBarcode } from '@/lib/khqr';
+import { enqueueOfflineSale, listOfflineSales, loadCatalogCache, saveCatalogCache, syncPendingSales } from '@/lib/offlinePos';
 import {
   Search, ScanBarcode, Plus, Minus, Trash2, ShoppingCart, Clock, WifiOff, Banknote, QrCode, CreditCard, SplitSquareHorizontal, X,
-  PauseCircle, Archive, Ticket, Play,
+  PauseCircle, Archive, Ticket, Play, RefreshCw, ShieldCheck, Sparkles, Coins,
 } from 'lucide-react';
 
 type HeldSale = { id: number; label?: string | null; createdAt: string; discount: number; customerId?: number | null; customer?: { name: string } | null; items: { productId: number; name: string; price: number; qty: number }[] };
 
-type Product = { id: number; name: string; barcode?: string; price: number; stock: number; minStock: number; categoryId?: number; category?: { name: string }; imageUrl?: string | null; photoUrl?: string | null; active: boolean };
+type ProductUnit = { id: number; productId: number; unitName: string; barcode?: string | null; qtyPerUnit: number; price: number; active: boolean };
+type Product = { id: number; name: string; barcode?: string; price: number; stock: number; minStock: number; categoryId?: number; category?: { name: string }; imageUrl?: string | null; photoUrl?: string | null; active: boolean; units?: ProductUnit[] };
 type Category = { id: number; name: string };
-type CartItem = { productId: number; name: string; price: number; qty: number; stock: number };
+type Promotion = { id: number; name: string; type: 'BUY_X_GET_Y' | 'PERCENT_OFF' | 'BUNDLE_PRICE'; productId?: number | null; categoryId?: number | null; buyQty: number; getQty: number; discountPct: number; bundlePrice: number };
+type CartItem = { productId: number; unitId?: number | null; unitName?: string | null; unitQty?: number; categoryId?: number | null; name: string; price: number; qty: number; stock: number };
 
 export default function Sales() {
   const { user } = useAuth();
@@ -49,29 +55,91 @@ export default function Sales() {
   const [coupon, setCoupon] = useState<{ code: string; discount: number; description?: string | null } | null>(null);
   const [couponError, setCouponError] = useState('');
   const [couponLoading, setCouponLoading] = useState(false);
+  const [promotions, setPromotions] = useState<Promotion[]>([]);
+  const [managerOverride, setManagerOverride] = useState<{ pin: string; name: string } | null>(null);
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [redeemPoints, setRedeemPoints] = useState(false);
+  const [offlineQueueCount, setOfflineQueueCount] = useState(0);
+  const [syncingOffline, setSyncingOffline] = useState(false);
   const online = useOnlineStatus();
   const idemRef = useRef<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
+  const refreshOfflineCount = async () => {
+    const q = await listOfflineSales();
+    setOfflineQueueCount(q.length);
+  };
+
+  const handleSyncOffline = async () => {
+    if (!online || syncingOffline) return;
+    setSyncingOffline(true);
+    try {
+      const res = await syncPendingSales();
+      await refreshOfflineCount();
+      if (res.synced > 0) {
+        api.get('/products').then((p) => setProducts(p.data.filter((x: Product) => x.active))).catch(() => {});
+      }
+    } finally {
+      setSyncingOffline(false);
+    }
+  };
+
   const load = async () => {
     setLoading(true); setError('');
     try {
-      const [c, p, s, sh, cu, hs] = await Promise.all([
+      const [c, p, s, sh, cu, hs, pr] = await Promise.all([
         api.get('/categories'), api.get('/products'), api.get('/settings'),
         api.get('/shifts/open').catch(() => ({ data: null })),
         api.get('/customers').catch(() => ({ data: [] })),
         api.get('/held-sales').catch(() => ({ data: [] })),
+        api.get('/promotions/active').catch(() => ({ data: [] })),
       ]);
+      const activeProds = p.data.filter((x: Product) => x.active);
       setCategories(c.data);
-      setProducts(p.data.filter((x: Product) => x.active));
+      setProducts(activeProds);
       setSettings(s.data);
       setShift(sh.data);
       setCustomers(cu.data);
       setHeld(hs.data);
-    } catch (e) { setError(errMsg(e)); }
-    finally { setLoading(false); }
+      setPromotions(pr.data ?? []);
+      await Promise.all([
+        saveCatalogCache('categories', c.data),
+        saveCatalogCache('products', activeProds),
+        saveCatalogCache('settings', s.data),
+        saveCatalogCache('shift', sh.data),
+        saveCatalogCache('customers', cu.data),
+        saveCatalogCache('promotions', pr.data ?? []),
+      ]);
+    } catch (e) {
+      const [c, p, s, sh, cu, pr] = await Promise.all([
+        loadCatalogCache('categories'),
+        loadCatalogCache('products'),
+        loadCatalogCache('settings'),
+        loadCatalogCache('shift'),
+        loadCatalogCache('customers'),
+        loadCatalogCache('promotions'),
+      ]);
+      if (p && p.length) {
+        setCategories(c ?? []);
+        setProducts(p);
+        setSettings(s);
+        setShift(sh);
+        setCustomers(cu ?? []);
+        setPromotions(pr ?? []);
+      } else {
+        setError(errMsg(e));
+      }
+    } finally {
+      setLoading(false);
+      refreshOfflineCount();
+    }
   };
   useEffect(() => { load(); }, []);
+
+  useEffect(() => {
+    if (online) handleSyncOffline();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [online]);
 
   useEffect(() => { localStorage.setItem(cartKey, JSON.stringify(cart)); }, [cart, cartKey]);
 
@@ -112,15 +180,34 @@ export default function Sales() {
     setCouponError('');
   };
 
-  const addToCart = (p: Product) => {
+  const addToCart = (p: Product, unit?: ProductUnit | null) => {
     setScanError('');
-    if (p.stock <= 0) { setScanError(t('{name} is out of stock.', { name: p.name })); return; }
-    const existing = cart.find((i) => i.productId === p.id);
-    if (existing && existing.qty >= p.stock) { setScanError(t('Only {n} of {name} in stock.', { n: p.stock, name: p.name })); return; }
+    const unitQty = unit ? unit.qtyPerUnit : 1;
+    const unitPrice = unit ? unit.price : p.price;
+    const displayName = unit ? `${p.name} (${unit.unitName})` : p.name;
+    const currentBaseInCart = cart.filter((i) => i.productId === p.id).reduce((s, i) => s + i.qty * (i.unitQty ?? 1), 0);
+    if (p.stock < currentBaseInCart + unitQty) {
+      setScanError(p.stock <= 0 ? t('{name} is out of stock.', { name: p.name }) : t('Only {n} of {name} in stock.', { n: p.stock, name: p.name }));
+      return;
+    }
     mutateCart((prev) => {
-      const idx = prev.findIndex((i) => i.productId === p.id);
-      if (idx >= 0) { const copy = [...prev]; copy[idx] = { ...copy[idx], qty: copy[idx].qty + 1, stock: p.stock, price: p.price }; return copy; }
-      return [...prev, { productId: p.id, name: p.name, price: p.price, qty: 1, stock: p.stock }];
+      const idx = prev.findIndex((i) => i.productId === p.id && (i.unitId ?? null) === (unit?.id ?? null));
+      if (idx >= 0) {
+        const copy = [...prev];
+        copy[idx] = { ...copy[idx], qty: copy[idx].qty + 1, stock: p.stock, price: unitPrice };
+        return copy;
+      }
+      return [...prev, {
+        productId: p.id,
+        unitId: unit?.id ?? null,
+        unitName: unit?.unitName ?? null,
+        unitQty,
+        categoryId: p.categoryId ?? null,
+        name: displayName,
+        price: unitPrice,
+        qty: 1,
+        stock: p.stock,
+      }];
     });
   };
 
@@ -128,6 +215,36 @@ export default function Sales() {
     if (e.key !== 'Enter') return;
     const code = search.trim();
     if (!code) return;
+
+    // 1. Check unit barcodes (Case / 6-Pack)
+    for (const p of products) {
+      const unitMatch = (p.units ?? []).find((u) => u.active && u.barcode && u.barcode.toLowerCase() === code.toLowerCase());
+      if (unitMatch) {
+        addToCart(p, unitMatch);
+        setSearch('');
+        setScanError('');
+        requestAnimationFrame(() => searchRef.current?.focus());
+        return;
+      }
+    }
+
+    // 2. Check embedded scale barcode (20/21 + 5-digit PLU + 5-digit weight/price + check)
+    const scale = parseScaleBarcode(code);
+    if (scale) {
+      const scaleProd = products.find((p) => p.barcode && (p.barcode === scale.plu || p.barcode.endsWith(scale.plu)));
+      if (scaleProd) {
+        const qtyToAdd = scale.isPrice
+          ? Math.max(1, Math.round(scale.value / Math.max(1, scaleProd.price)))
+          : Math.max(1, Math.round(scale.value / 1000));
+        for (let i = 0; i < qtyToAdd; i++) addToCart(scaleProd);
+        setSearch('');
+        setScanError('');
+        requestAnimationFrame(() => searchRef.current?.focus());
+        return;
+      }
+    }
+
+    // 3. Standard product barcode
     const match = products.find((p) => p.barcode && p.barcode.toLowerCase() === code.toLowerCase());
     if (match) {
       addToCart(match);
@@ -140,6 +257,20 @@ export default function Sales() {
       else setScanError(t('No product matches barcode "{code}".', { code }));
     }
   };
+
+  // Keyboard-first POS hotkeys (F1 Search, F2 Hold, F4 Pay, F8 Clear)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!shift || payOpen || receipt || heldOpen || pinModalOpen) return;
+      if (e.key === 'F1') { e.preventDefault(); searchRef.current?.focus(); }
+      else if (e.key === 'F2' && cart.length > 0) { e.preventDefault(); holdCart(); }
+      else if (e.key === 'F4' && cart.length > 0) { e.preventDefault(); setError(''); setPayOpen(true); }
+      else if (e.key === 'F8' && cart.length > 0) { e.preventDefault(); clearCart(); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shift, payOpen, receipt, heldOpen, pinModalOpen, cart.length]);
 
   const updateQty = (idx: number, qty: number) => {
     mutateCart((prev) => prev.map((it, i) => (i === idx ? { ...it, qty: Math.max(1, Math.min(it.stock, Math.round(qty) || 1)) } : it)));
@@ -215,9 +346,43 @@ export default function Sales() {
   const removeCoupon = () => { setCoupon(null); setCouponCode(''); setCouponError(''); idemRef.current = null; };
 
   const subtotal = cart.reduce((a, i) => a + i.price * i.qty, 0);
-  const discount = canDiscount ? Math.min(subtotal, Math.max(0, usdToCents(discountInput))) : 0;
-  const couponDiscount = coupon ? Math.min(coupon.discount, Math.max(0, subtotal - discount)) : 0;
-  const taxable = subtotal - discount - couponDiscount;
+  const canApplyManualDiscount = canDiscount || !!managerOverride;
+  const discount = canApplyManualDiscount ? Math.min(subtotal, Math.max(0, usdToCents(discountInput))) : 0;
+
+  // Automatic promotions preview
+  const { promoDiscount, appliedPromos } = useMemo(() => {
+    let totalPromo = 0;
+    const applied: string[] = [];
+    for (const line of cart) {
+      let best = 0;
+      let bestName = '';
+      for (const pr of promotions) {
+        const matchProd = pr.productId && pr.productId === line.productId;
+        const matchCat = pr.categoryId && line.categoryId && pr.categoryId === line.categoryId;
+        if (!matchProd && !matchCat) continue;
+        let d = 0;
+        if (pr.type === 'BUY_X_GET_Y' && pr.buyQty > 0 && pr.getQty > 0) {
+          const free = Math.floor(line.qty / (pr.buyQty + pr.getQty)) * pr.getQty;
+          d = free * line.price;
+        } else if (pr.type === 'PERCENT_OFF' && pr.discountPct > 0) {
+          d = Math.round((line.price * line.qty * pr.discountPct) / 100);
+        } else if (pr.type === 'BUNDLE_PRICE' && pr.buyQty > 0 && pr.bundlePrice > 0) {
+          const bundles = Math.floor(line.qty / pr.buyQty);
+          d = Math.max(0, bundles * pr.buyQty * line.price - bundles * pr.bundlePrice);
+        }
+        if (d > best) { best = d; bestName = pr.name; }
+      }
+      if (best > 0) { totalPromo += best; applied.push(bestName); }
+    }
+    return { promoDiscount: Math.min(totalPromo, Math.max(0, subtotal - discount)), appliedPromos: applied };
+  }, [cart, promotions, subtotal, discount]);
+
+  const selectedCustomer = customers.find((c: any) => c.id === customerId) ?? null;
+  const loyaltyPointsRedeemed = redeemPoints && selectedCustomer
+    ? Math.min(selectedCustomer.loyaltyPoints ?? 0, Math.max(0, subtotal - discount - promoDiscount))
+    : 0;
+  const couponDiscount = coupon ? Math.min(coupon.discount, Math.max(0, subtotal - discount - promoDiscount - loyaltyPointsRedeemed)) : 0;
+  const taxable = subtotal - discount - promoDiscount - loyaltyPointsRedeemed - couponDiscount;
   const tax = Math.round(taxable * taxRate);
   const total = taxable + tax;
   const totalKhr = Math.round(((total / 100) * rate) / 100) * 100;
@@ -238,20 +403,86 @@ export default function Sales() {
       customerId: customerId || null,
       discount,
       couponCode: coupon?.code,
-      items: cart.map((i) => ({ productId: i.productId, name: i.name, qty: i.qty })),
+      loyaltyPointsRedeemed: loyaltyPointsRedeemed || undefined,
+      managerPin: managerOverride?.pin,
+      overrideReason: managerOverride ? `Cashier discount approved by ${managerOverride.name}` : undefined,
+      idempotencyKey: idemRef.current,
+      items: cart.map((i) => ({ productId: i.productId, unitId: i.unitId ?? undefined, name: i.name, qty: i.qty })),
       payments,
     };
-    try {
-      const r = await api.post('/sales', body, { headers: { 'Idempotency-Key': idemRef.current } });
-      setReceipt(r.data);
+    const finalizeLocalSuccess = (saleReceipt: any) => {
+      setReceipt(saleReceipt);
       setPayOpen(false);
       mutateCart(() => []);
       idemRef.current = null;
       setDiscountInput(''); setCustomerId(''); setSearch('');
       setCoupon(null); setCouponCode(''); setCouponError('');
-      // Refresh stock so the grid reflects the sale.
+      setManagerOverride(null); setRedeemPoints(false);
+    };
+
+    if (!online) {
+      const offlineReceiptNo = `OFF-${Date.now().toString().slice(-6)}`;
+      await enqueueOfflineSale({
+        idempotencyKey: idemRef.current,
+        offlineReceiptNo,
+        createdAt: new Date().toISOString(),
+        payload: body,
+        summary: { totalUsdCents: total, totalKhr, itemCount: cart.reduce((a, i) => a + i.qty, 0) },
+      });
+      await refreshOfflineCount();
+      finalizeLocalSuccess({
+        receiptNo: offlineReceiptNo,
+        createdAt: new Date().toISOString(),
+        subtotal,
+        discount: discount + promoDiscount + loyaltyPointsRedeemed + couponDiscount,
+        tax,
+        total,
+        totalKhr,
+        exchangeRate: String(rate),
+        changeUsd: 0,
+        changeKhr: 0,
+        items: cart.map((i) => ({ name: i.name, price: i.price, qty: i.qty })),
+        payments,
+        cashier: user,
+      });
+      return;
+    }
+
+    try {
+      const r = await api.post('/sales', body, { headers: { 'Idempotency-Key': idemRef.current } });
+      finalizeLocalSuccess(r.data);
+      // Refresh stock & customers so the grid reflects the sale.
       api.get('/products').then((p) => setProducts(p.data.filter((x: Product) => x.active))).catch(() => {});
-    } catch (e) {
+      api.get('/customers').then((cu) => setCustomers(cu.data)).catch(() => {});
+    } catch (e: any) {
+      if (!e?.response) {
+        // Network dropped mid-request: queue offline safely with same idempotencyKey
+        const offlineReceiptNo = `OFF-${Date.now().toString().slice(-6)}`;
+        await enqueueOfflineSale({
+          idempotencyKey: idemRef.current,
+          offlineReceiptNo,
+          createdAt: new Date().toISOString(),
+          payload: body,
+          summary: { totalUsdCents: total, totalKhr, itemCount: cart.reduce((a, i) => a + i.qty, 0) },
+        });
+        await refreshOfflineCount();
+        finalizeLocalSuccess({
+          receiptNo: offlineReceiptNo,
+          createdAt: new Date().toISOString(),
+          subtotal,
+          discount: discount + promoDiscount + loyaltyPointsRedeemed + couponDiscount,
+          tax,
+          total,
+          totalKhr,
+          exchangeRate: String(rate),
+          changeUsd: 0,
+          changeKhr: 0,
+          items: cart.map((i) => ({ name: i.name, price: i.price, qty: i.qty })),
+          payments,
+          cashier: user,
+        });
+        return;
+      }
       throw e;
     }
   };
@@ -263,7 +494,7 @@ export default function Sales() {
   }
 
   return (
-    <div className="flex min-h-full flex-col gap-4 p-4 lg:h-full lg:flex-row lg:overflow-hidden lg:p-5">
+    <div className="flex min-h-full flex-col gap-4 p-4 md:h-full md:flex-row md:overflow-hidden lg:p-5">
       {/* Catalog */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
         <div className="border-b border-slate-100 p-4">
@@ -288,8 +519,21 @@ export default function Sales() {
             </div>
           </div>
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="text-slate-500">{t('{n} product(s) · Shift opened {time}', { n: filtered.length, time: fmtTime(shift.openedAt) })}</span>
+            <span className="text-slate-500">
+              {t('{n} product(s) · Shift opened {time}', { n: filtered.length, time: fmtTime(shift.openedAt) })}
+              <span className="ml-2 hidden text-[11px] text-slate-400 xl:inline">· F1 Search · F2 Hold · F4 Pay · F8 Clear</span>
+            </span>
             <div className="flex items-center gap-2">
+              {offlineQueueCount > 0 && (
+                <button
+                  onClick={handleSyncOffline}
+                  disabled={!online || syncingOffline}
+                  className="inline-flex min-h-8 items-center gap-1.5 rounded-lg bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-200 disabled:opacity-50"
+                >
+                  <RefreshCw size={12} className={syncingOffline ? 'animate-spin' : ''} />
+                  {syncingOffline ? 'Syncing...' : `Sync ${offlineQueueCount} offline`}
+                </button>
+              )}
               <span className="inline-flex items-center gap-1.5 text-slate-500"><Clock size={12} /> {t('Rate 1 USD = {rate} KHR', { rate: rate.toLocaleString() })}</span>
               <Link to="/shifts" className="inline-flex min-h-9 items-center gap-1 rounded-lg px-2 font-semibold text-emerald-700 hover:bg-emerald-50">
                 <Clock size={12} /> {t('My shift')}
@@ -307,7 +551,7 @@ export default function Sales() {
               <button className="mt-2 text-xs font-medium text-emerald-700" onClick={() => { setSearch(''); setCatFilter(null); }}>{t('Clear filters')}</button>
             </div>
           ) : (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5">
               {filtered.map((p) => {
                 const inCart = cart.find((i) => i.productId === p.id)?.qty ?? 0;
                 const low = p.stock <= p.minStock;
@@ -352,7 +596,7 @@ export default function Sales() {
       </div>
 
       {/* Cart */}
-      <div className="flex w-full shrink-0 flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm lg:w-[330px] xl:w-[380px] 2xl:w-[400px]">
+      <div className="flex w-full shrink-0 flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm md:w-[300px] lg:w-[320px] xl:w-[380px] 2xl:w-[400px]">
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
           <div className="flex items-center gap-2">
             <ShoppingCart size={18} className="text-emerald-600" />
@@ -397,8 +641,11 @@ export default function Sales() {
               <p className="text-xs">{t('Scan a barcode or tap a product')}</p>
             </div>
           ) : (
-            cart.map((it, idx) => (
-              <div key={it.productId} className="rounded-xl border border-slate-100 bg-slate-50/70 p-2.5">
+            cart.map((it, idx) => {
+              const prod = products.find((p) => p.id === it.productId);
+              const prodUnits = (prod?.units ?? []).filter((u) => u.active);
+              return (
+              <div key={`${it.productId}-${it.unitId ?? 'base'}`} className="rounded-xl border border-slate-100 bg-slate-50/70 p-2.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="truncate text-sm font-semibold text-slate-900">{it.name}</div>
@@ -408,6 +655,27 @@ export default function Sales() {
                     <X size={17} />
                   </button>
                 </div>
+                {prodUnits.length > 0 && prod && (
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    <button
+                      type="button"
+                      onClick={() => mutateCart((prev) => prev.map((x, i) => i === idx ? { ...x, unitId: null, unitName: null, unitQty: 1, name: prod.name, price: prod.price } : x))}
+                      className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${!it.unitId ? 'bg-emerald-600 text-white' : 'bg-white text-slate-600 ring-1 ring-slate-200'}`}
+                    >
+                      Unit ({usd(prod.price)})
+                    </button>
+                    {prodUnits.map((u) => (
+                      <button
+                        key={u.id}
+                        type="button"
+                        onClick={() => mutateCart((prev) => prev.map((x, i) => i === idx ? { ...x, unitId: u.id, unitName: u.unitName, unitQty: u.qtyPerUnit, name: `${prod.name} (${u.unitName})`, price: u.price } : x))}
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${it.unitId === u.id ? 'bg-emerald-600 text-white' : 'bg-white text-slate-600 ring-1 ring-slate-200'}`}
+                      >
+                        {u.unitName} ({usd(u.price)})
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <div className="mt-2 flex items-center justify-between">
                   <div className="flex items-center overflow-hidden rounded-lg border border-slate-200 bg-white">
                     <button onClick={() => updateQty(idx, it.qty - 1)} disabled={it.qty <= 1} className="flex h-12 w-12 items-center justify-center text-slate-600 hover:bg-slate-50 disabled:opacity-30" aria-label={t('Decrease quantity')}><Minus size={16} /></button>
@@ -423,7 +691,8 @@ export default function Sales() {
                   <div className="text-sm font-bold text-slate-900">{usd(it.price * it.qty)}</div>
                 </div>
               </div>
-            ))
+              );
+            })
           )}
         </div>
 
@@ -434,35 +703,52 @@ export default function Sales() {
               <span className="inline-flex items-center gap-1.5 truncate"><Ticket size={14} /> {t('Coupon {code}', { code: coupon.code })}</span>
               <span className="flex items-center gap-1 font-semibold">
                 -{usd(couponDiscount)}
-                <button onClick={removeCoupon} className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600" aria-label={t('Remove coupon')}><X size={14} /></button>
+                <button onClick={removeCoupon} className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600" aria-label={t('Remove coupon')}><X size={14} /></button>
               </span>
             </div>
           ) : (
             <div>
               <div className="flex gap-2">
                 <input
-                  className="h-9 min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 text-sm uppercase outline-none focus:border-emerald-500"
+                  className="h-11 min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-sm uppercase outline-none focus:border-emerald-500"
                   placeholder={t('Coupon code')}
                   value={couponCode}
                   onChange={(e) => { setCouponCode(e.target.value); setCouponError(''); }}
                   onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); applyCoupon(); } }}
                   aria-label={t('Coupon code')}
                 />
-                <Button variant="secondary" size="sm" onClick={applyCoupon} loading={couponLoading} disabled={!couponCode.trim()}>{t('Apply')}</Button>
+                <Button variant="secondary" size="md" onClick={applyCoupon} loading={couponLoading} disabled={!couponCode.trim()}>{t('Apply')}</Button>
               </div>
               {couponError && <div className="mt-1 text-xs text-red-600">{couponError}</div>}
             </div>
           )}
-          {canDiscount && (
+          {promoDiscount > 0 && (
+            <div className="flex items-center justify-between text-sm text-emerald-700">
+              <span className="inline-flex items-center gap-1.5 truncate"><Sparkles size={14} /> Promo ({appliedPromos.join(', ')})</span>
+              <span className="font-semibold">-{usd(promoDiscount)}</span>
+            </div>
+          )}
+          {canApplyManualDiscount ? (
             <div className="flex items-center justify-between gap-3 text-sm text-slate-600">
-              <span>{t('Discount (USD)')}</span>
+              <span className="flex items-center gap-1">
+                {t('Discount (USD)')}
+                {managerOverride && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">{managerOverride.name}</span>}
+              </span>
               <input
                 type="number" min={0} step="0.01" placeholder="0.00"
-                className="h-9 w-28 rounded-lg border border-slate-200 bg-white px-2.5 text-right text-sm outline-none focus:border-emerald-500"
+                className="h-11 w-28 rounded-xl border border-slate-200 bg-white px-3 text-right text-sm outline-none focus:border-emerald-500"
                 value={discountInput}
                 onChange={(e) => { setDiscountInput(e.target.value); idemRef.current = null; }}
               />
             </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setPinModalOpen(true)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700 hover:text-amber-800"
+            >
+              <ShieldCheck size={14} /> Request Manager Discount Override
+            </button>
           )}
           <div className="flex justify-between text-sm text-slate-600"><span>VAT ({+(taxRate * 100).toFixed(2)}%)</span><span className="font-medium text-slate-900">{usd(tax)}</span></div>
           <div className="flex items-end justify-between border-t border-dashed border-slate-200 pt-3">
@@ -472,19 +758,33 @@ export default function Sales() {
               <div className="mt-1 text-xs text-slate-500">{khr(totalKhr)}</div>
             </div>
           </div>
-          <select className="input" value={customerId} onChange={(e) => { setCustomerId(e.target.value ? +e.target.value : ''); idemRef.current = null; }} aria-label={t('Customer')}>
+          <select className="input" value={customerId} onChange={(e) => { setCustomerId(e.target.value ? +e.target.value : ''); setRedeemPoints(false); idemRef.current = null; }} aria-label={t('Customer')}>
             <option value="">{t('Walk-in customer')}</option>
             {customers.map((c: any) => <option key={c.id} value={c.id}>{c.name}{c.phone ? ` · ${c.phone}` : ''}</option>)}
           </select>
+          {selectedCustomer && (
+            <div className="flex items-center justify-between rounded-xl bg-slate-100 px-3 py-2 text-xs">
+              <span className="flex items-center gap-1.5 font-medium text-slate-700">
+                <Coins size={13} className="text-amber-600" />
+                {selectedCustomer.loyaltyPoints ?? 0} pts · Tab: {usd(selectedCustomer.creditBalance ?? 0)}
+              </span>
+              {(selectedCustomer.loyaltyPoints ?? 0) > 0 && (
+                <label className="flex cursor-pointer items-center gap-1.5 font-semibold text-emerald-700">
+                  <input type="checkbox" className="accent-emerald-600" checked={redeemPoints} onChange={(e) => setRedeemPoints(e.target.checked)} />
+                  Redeem (-{usd(Math.min(selectedCustomer.loyaltyPoints ?? 0, subtotal))})
+                </label>
+              )}
+            </div>
+          )}
           <Button size="lg" className="w-full" disabled={cart.length === 0} onClick={() => { setError(''); setPayOpen(true); }} icon={<Banknote size={18} />}>
             {t('Charge {amount}', { amount: usd(total) })}
           </Button>
         </div>
       </div>
 
-      {/* Tablet / phone: keep the total and Charge button in view while the catalog scrolls. */}
+      {/* Phone: keep the total and Charge button in view while the catalog scrolls. */}
       {cart.length > 0 && (
-        <div className="sticky bottom-0 z-20 -mx-4 -mb-4 flex items-center justify-between gap-3 border-t border-slate-200 bg-white/95 px-4 py-3 shadow-[0_-4px_16px_rgba(15,23,42,0.08)] backdrop-blur lg:hidden">
+        <div className="sticky bottom-0 z-20 -mx-4 -mb-4 flex items-center justify-between gap-3 border-t border-slate-200 bg-white/95 px-4 py-3 shadow-[0_-4px_16px_rgba(15,23,42,0.08)] backdrop-blur md:hidden">
           <div className="min-w-0">
             <div className="text-[11px] text-slate-500">{t('{n} items', { n: cart.reduce((a, i) => a + i.qty, 0) })}</div>
             <div className="text-lg font-bold leading-tight text-emerald-700">{usd(total)}</div>
@@ -499,10 +799,19 @@ export default function Sales() {
       {payOpen && (
         <PaymentModal
           total={total} totalKhr={totalKhr} rate={rate}
+          settings={settings}
+          selectedCustomer={selectedCustomer}
           onClose={() => setPayOpen(false)}
           onConfirm={completeSale}
         />
       )}
+      <ManagerPinModal
+        open={pinModalOpen}
+        title="Manager Discount Override"
+        description="Enter a Manager or Owner PIN to unlock manual discount for this order."
+        onClose={() => setPinModalOpen(false)}
+        onVerified={(res) => setManagerOverride({ pin: res.pin, name: res.name })}
+      />
       {heldOpen && (
         <Modal
           title={t('Held sales')}
@@ -579,14 +888,15 @@ function OpenShiftScreen({ onOpen, error }: { onOpen: (usdAmt: number, khrAmt: n
   );
 }
 
-type PayMode = 'cash' | 'khqr' | 'card' | 'split';
+type PayMode = 'cash' | 'khqr' | 'card' | 'credit' | 'split';
 
-function PaymentModal({ total, totalKhr, rate, onClose, onConfirm }: {
-  total: number; totalKhr: number; rate: number; onClose: () => void;
+function PaymentModal({ total, totalKhr, rate, settings, selectedCustomer, onClose, onConfirm }: {
+  total: number; totalKhr: number; rate: number; settings?: any; selectedCustomer?: any; onClose: () => void;
   onConfirm: (payments: { method: string; currency: string; amount: number }[]) => Promise<void>;
 }) {
   const { t } = useI18n();
   const [mode, setMode] = useState<PayMode>('cash');
+  const [khqrCurrency, setKhqrCurrency] = useState<'USD' | 'KHR'>('USD');
   const [usdInput, setUsdInput] = useState('');
   const [khrInput, setKhrInput] = useState('');
   const [splitLines, setSplitLines] = useState<{ method: string; currency: string; amount: string }[]>([
@@ -619,9 +929,14 @@ function PaymentModal({ total, totalKhr, rate, onClose, onConfirm }: {
         payments.push({ method: 'CASH', currency: 'USD', amount: 0 });
       }
     } else if (mode === 'khqr') {
-      payments = [{ method: 'KHQR', currency: 'USD', amount: total }];
+      payments = khqrCurrency === 'KHR'
+        ? [{ method: 'KHQR', currency: 'KHR', amount: totalKhr }]
+        : [{ method: 'KHQR', currency: 'USD', amount: total }];
     } else if (mode === 'card') {
       payments = [{ method: 'CARD', currency: 'USD', amount: total }];
+    } else if (mode === 'credit') {
+      if (!selectedCustomer) { setError('Select a customer first to charge Store Credit.'); return; }
+      payments = [{ method: 'CREDIT', currency: 'USD', amount: total }];
     } else {
       if (!splitCovers) { setError(t('Payments do not cover the total.')); return; }
       payments = splitLines
@@ -641,8 +956,18 @@ function PaymentModal({ total, totalKhr, rate, onClose, onConfirm }: {
     { id: 'cash', label: t('Cash'), icon: <Banknote size={16} /> },
     { id: 'khqr', label: 'KHQR', icon: <QrCode size={16} /> },
     { id: 'card', label: t('Card'), icon: <CreditCard size={16} /> },
+    ...(selectedCustomer ? [{ id: 'credit' as PayMode, label: 'Tab', icon: <Coins size={16} /> }] : []),
     { id: 'split', label: t('Split'), icon: <SplitSquareHorizontal size={16} /> },
   ];
+
+  const khqrPayload = buildKhqrPayload({
+    accountId: settings?.config?.payments?.khqrAccount || 'vkmart@acleda',
+    merchantName: settings?.shopName || 'VK Mart',
+    city: 'Phnom Penh',
+    currency: khqrCurrency,
+    amount: khqrCurrency === 'KHR' ? totalKhr : total / 100,
+    billNumber: `POS-${Date.now().toString().slice(-6)}`,
+  });
 
   return (
     <Modal
@@ -665,7 +990,7 @@ function PaymentModal({ total, totalKhr, rate, onClose, onConfirm }: {
         <div className="mt-1 text-sm text-emerald-700/80">{khr(totalKhr)}</div>
       </div>
 
-      <div className="mb-5 grid grid-cols-4 gap-2">
+      <div className={`mb-5 grid gap-2 ${modes.length === 5 ? 'grid-cols-5' : 'grid-cols-4'}`}>
         {modes.map((m) => (
           <button
             key={m.id}
@@ -724,9 +1049,40 @@ function PaymentModal({ total, totalKhr, rate, onClose, onConfirm }: {
 
       {mode === 'khqr' && (
         <div className="rounded-xl border border-emerald-100 bg-emerald-50/60 p-5 text-center">
-          <div className="mx-auto mb-3 flex h-28 w-28 items-center justify-center rounded-2xl border border-emerald-200 bg-white text-emerald-600"><QrCode size={64} strokeWidth={1.3} /></div>
-          <p className="text-sm font-semibold text-slate-800">{t('Record KHQR payment of {amount}', { amount: usd(total) })}</p>
-          <p className="mt-1 text-xs text-slate-500">{t('Ask the customer to scan with their banking app, then confirm the payment in your app and record it here.')}</p>
+          <div className="mb-3 flex items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => setKhqrCurrency('USD')}
+              className={`rounded-lg px-3 py-1 text-xs font-semibold ${khqrCurrency === 'USD' ? 'bg-emerald-600 text-white' : 'bg-white text-slate-600 ring-1 ring-slate-200'}`}
+            >
+              USD ({usd(total)})
+            </button>
+            <button
+              type="button"
+              onClick={() => setKhqrCurrency('KHR')}
+              className={`rounded-lg px-3 py-1 text-xs font-semibold ${khqrCurrency === 'KHR' ? 'bg-emerald-600 text-white' : 'bg-white text-slate-600 ring-1 ring-slate-200'}`}
+            >
+              KHR ({khr(totalKhr)})
+            </button>
+          </div>
+          <div className="mx-auto mb-3 inline-flex flex-col items-center rounded-2xl border border-red-200 bg-white p-3 shadow-sm">
+            <div className="mb-1.5 w-full rounded-t-lg bg-[#E1232E] py-1 text-[11px] font-bold tracking-wider text-white">KHQR</div>
+            <QrCodeSvg value={khqrPayload} size={172} />
+            <div className="mt-2 text-xs font-bold text-slate-900">{settings?.shopName || 'VK Mart'}</div>
+            <div className="text-sm font-bold text-emerald-700">{khqrCurrency === 'KHR' ? khr(totalKhr) : usd(total)}</div>
+          </div>
+          <p className="text-xs text-slate-500">{t('Ask the customer to scan with their banking app, then confirm the payment in your app and record it here.')}</p>
+        </div>
+      )}
+
+      {mode === 'credit' && selectedCustomer && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-5 text-center">
+          <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-white text-amber-600 shadow-sm"><Coins size={26} /></div>
+          <p className="text-sm font-semibold text-slate-800">Charge {usd(total)} to {selectedCustomer.name}&apos;s Store Tab</p>
+          <p className="mt-1 text-xs text-slate-600">
+            Current balance: {usd(selectedCustomer.creditBalance ?? 0)}
+            {(selectedCustomer.creditLimit ?? 0) > 0 ? ` · Limit: ${usd(selectedCustomer.creditLimit)}` : ''}
+          </p>
         </div>
       )}
 

@@ -20,6 +20,12 @@ export class AuthController {
     return this.guardedLogin(`pin:${req.ip ?? 'unknown'}`, () => this.auth.loginWithPin(body.pin));
   }
 
+  @Post('verify-pin')
+  @UseGuards(JwtAuthGuard)
+  async verifyPin(@Body() body: PinLoginDto, @Request() req: any) {
+    return this.guardedLogin(`override:${req.user?.id ?? req.ip ?? 'unknown'}`, () => this.auth.verifyManagerPin(body.pin));
+  }
+
   @Post('refresh')
   refresh(@Body() body: RefreshTokenDto) {
     return this.auth.refresh(body.refreshToken);

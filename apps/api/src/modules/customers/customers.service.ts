@@ -22,5 +22,12 @@ export class CustomersService {
     Object.assign(existing, dto);
     return this.repo.save(existing);
   }
+  async settleCredit(id: number, amountCents: number) {
+    const existing = await this.repo.findOne({ where: { id } });
+    if (!existing) throw new NotFoundException('Customer not found');
+    const pay = Math.max(0, Math.round(Number(amountCents) || 0));
+    existing.creditBalance = Math.max(0, (existing.creditBalance ?? 0) - pay);
+    return this.repo.save(existing);
+  }
   history(id: number) { return this.sales.find({ where: { customerId: id }, order: { createdAt: 'DESC' }, relations: ['items', 'payments'] }); }
 }

@@ -14,6 +14,9 @@ export class ProductsController {
   @Get('page') findPage(@Query() q: any) { return this.svc.findPage(q); }
   @Get('low-stock') lowStock() { return this.svc.lowStock(); }
   @Get('barcode/:bc') byBarcode(@Param('bc') bc: string) { return this.svc.findByBarcode(bc); }
+  @Get(':id/units') listUnits(@Param('id', ParseIntPipe) id: number) { return this.svc.listUnits(id); }
+  @Post(':id/units') @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') addUnit(@Param('id', ParseIntPipe) id: number, @Body() body: any) { return this.svc.addUnit(id, body); }
+  @Delete('units/:unitId') @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') removeUnit(@Param('unitId', ParseIntPipe) unitId: number) { return this.svc.removeUnit(unitId); }
   @Get(':id') findOne(@Param('id', ParseIntPipe) id: number) { return this.svc.findOne(id); }
   @Post() @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') create(@Body() body: CreateProductDto, @Request() req: any) { return this.svc.create(body, req.user?.id ?? null); }
   @Put(':id') @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') update(@Param('id', ParseIntPipe) id: number, @Body() body: UpdateProductDto, @Request() req: any) { return this.svc.update(id, body, req.user?.id ?? null); }

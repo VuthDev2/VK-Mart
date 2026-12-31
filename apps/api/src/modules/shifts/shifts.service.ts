@@ -1,9 +1,10 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Shift, ShiftStatus } from './entities/shift.entity';
 import { Sale, Payment, PaymentMethod, Currency } from '../sales/entities/sale.entity';
 import { Refund } from '../refunds/entities/refund.entity';
+import { PettyCashExpense } from '../accounting/entities/petty-cash-expense.entity';
 
 @Injectable()
 export class ShiftsService {
@@ -11,6 +12,7 @@ export class ShiftsService {
     @InjectRepository(Shift) private repo: Repository<Shift>,
     @InjectRepository(Sale) private sales: Repository<Sale>,
     @InjectRepository(Refund) private refunds: Repository<Refund>,
+    @Optional() @InjectRepository(PettyCashExpense) private pettyCash?: Repository<PettyCashExpense>,
   ) {}
 
   findOpen(userId: number) { return this.repo.findOne({ where: { userId, status: ShiftStatus.OPEN } }); }
@@ -81,6 +83,15 @@ export class ShiftsService {
         expectedKhr -= Math.round((r.amount / 100) * rate);
       } else {
         expectedUsd -= r.amount;
+      }
+    }
+
+    // Petty cash expenses paid out of this shift drawer
+    if (this.pettyCash) {
+      const expenses = await this.pettyCash.find({ where: { shiftId: s.id } });
+      for (const e of expenses) {
+        if (e.currency === 'KHR') expectedKhr -= e.amount;
+        else expectedUsd -= e.amount;
       }
     }
     return { expectedUsd, expectedKhr };

@@ -26,6 +26,9 @@ export class Setting {
   @Column({ name: 'logo_url', type: 'varchar', length: 500, nullable: true })
   logoUrl: string | null;
 
+  @Column({ type: 'jsonb', default: () => "'{}'" })
+  config: Record<string, any>;
+
   @UpdateDateColumn({ name: 'updated_at' })
   updatedAt: Date;
 }

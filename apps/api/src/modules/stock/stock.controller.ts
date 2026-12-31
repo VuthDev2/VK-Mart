@@ -10,6 +10,7 @@ import { Roles } from '../../common/decorators/roles.decorator';
 export class StockController {
   constructor(private svc: StockService) {}
   @Get('movements') movements(@Query('productId', new ParseIntPipe({ optional: true })) pid?: number) { return this.svc.movements(pid); }
+  @Get('expiring') expiring(@Query('days', new ParseIntPipe({ optional: true })) days?: number) { return this.svc.expiringBatches(days ?? 45); }
   @Post('adjustments') @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') adjust(@Body() body: AdjustStockDto, @Request() req: any) { return this.svc.adjust(body, req.user.id); }
   @Post('count') @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') count(@Body() body: StockCountDto, @Request() req: any) { return this.svc.countApply(body.items, req.user.id); }
 }

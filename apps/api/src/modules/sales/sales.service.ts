@@ -1,8 +1,11 @@
-import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository, DataSource } from 'typeorm';
 import { Sale, SaleItem, Payment, SaleStatus } from './entities/sale.entity';
 import { Product } from '../products/entities/product.entity';
+import { ProductUnit } from '../products/entities/product-unit.entity';
+import { Customer } from '../customers/entities/customer.entity';
+import { User, Role } from '../users/entities/user.entity';
 import { StockMovement } from '../stock/entities/stock-movement.entity';
 import { Shift, ShiftStatus } from '../shifts/entities/shift.entity';
 import { SettingsService } from '../settings/settings.service';
@@ -10,8 +13,9 @@ import { PricingService } from './pricing.service';
 import { AuditService } from '../audit/audit.service';
 import { CouponsService } from '../coupons/coupons.service';
 import { Coupon } from '../coupons/entities/coupon.entity';
+import { PromotionsService } from '../promotions/promotions.service';
 
-const PAYMENT_METHODS = ['CASH', 'KHQR', 'CARD'];
+const PAYMENT_METHODS = ['CASH', 'KHQR', 'CARD', 'CREDIT'];
 const CURRENCIES = ['USD', 'KHR'];
 
 @Injectable()
@@ -27,6 +31,10 @@ export class SalesService {
     private audit: AuditService,
     private coupons: CouponsService,
     private ds: DataSource,
+    @Optional() @InjectRepository(ProductUnit) private unitRepo?: Repository<ProductUnit>,
+    @Optional() @InjectRepository(Customer) private customerRepo?: Repository<Customer>,
+    @Optional() @InjectRepository(User) private userRepo?: Repository<User>,
+    @Optional() private promotions?: PromotionsService,
   ) {}
 
   private filterQuery(filters: any, user?: { id: number; role: string }) {
@@ -109,38 +117,87 @@ export class SalesService {
     const productIds = dto.items.filter((i: any) => i.productId).map((i: any) => Number(i.productId));
     const products = productIds.length ? await this.prodRepo.findBy(productIds.map((id: number) => ({ id }))) : [];
     const productMap = new Map(products.map((p) => [p.id, p]));
-    const merged = new Map<number, { product: Product; qty: number }>();
+
+    const unitIds = dto.items.filter((i: any) => i.unitId).map((i: any) => Number(i.unitId));
+    const units = unitIds.length && this.unitRepo ? await this.unitRepo.findBy(unitIds.map((id: number) => ({ id }))) : [];
+    const unitMap = new Map(units.map((u) => [u.id, u]));
+
+    const lineItems: { product: Product; unit: ProductUnit | null; qty: number; baseQty: number; price: number; costPrice: number; displayName: string }[] = [];
+    const stockNeededByProduct = new Map<number, { product: Product; baseQty: number }>();
+
     for (const it of dto.items) {
       const qty = Number(it.qty);
       if (!Number.isInteger(qty) || qty <= 0) throw new BadRequestException(`Invalid quantity for ${it.name ?? 'item'}`);
       const prod = it.productId ? productMap.get(Number(it.productId)) : null;
       if (!prod || !prod.active) throw new BadRequestException(`Product is not available: ${it.name ?? it.productId}`);
-      const prev = merged.get(prod.id);
-      merged.set(prod.id, { product: prod, qty: Math.min(9999, (prev?.qty ?? 0) + qty) });
-    }
-    if (merged.size === 0) throw new BadRequestException('Cart is empty');
+      const unit = it.unitId ? unitMap.get(Number(it.unitId)) ?? null : null;
+      if (unit && unit.productId !== prod.id) throw new BadRequestException('Unit does not belong to product');
 
-    for (const { product, qty } of merged.values()) {
-      if (product.stock < qty) throw new BadRequestException(`Not enough stock for ${product.name} (${product.stock} left)`);
+      const unitQty = unit ? unit.qtyPerUnit : 1;
+      const baseQty = qty * unitQty;
+      const unitPrice = unit ? unit.price : prod.price;
+      const costPrice = (prod.cost ?? 0) * unitQty;
+      const displayName = unit ? `${prod.name} (${unit.unitName})` : prod.name;
+
+      lineItems.push({ product: prod, unit, qty, baseQty, price: unitPrice, costPrice, displayName });
+      const prev = stockNeededByProduct.get(prod.id);
+      stockNeededByProduct.set(prod.id, { product: prod, baseQty: (prev?.baseQty ?? 0) + baseQty });
+    }
+    if (lineItems.length === 0) throw new BadRequestException('Cart is empty');
+
+    for (const { product, baseQty } of stockNeededByProduct.values()) {
+      if (product.stock < baseQty) throw new BadRequestException(`Not enough stock for ${product.name} (${product.stock} left)`);
     }
 
-    const lineItems = [...merged.values()].map(({ product, qty }) => ({ product, qty, price: product.price }));
     const subtotal = lineItems.reduce((sum, l) => sum + l.price * l.qty, 0);
 
+    // Manager override PIN check for cashier manual discounts.
+    let managerOverrideBy: number | null = null;
     const requestedDiscount = Math.max(0, Math.round(Number(dto.discount ?? 0)));
     if (requestedDiscount > 0 && !['MANAGER', 'OWNER'].includes(user.role)) {
-      throw new ForbiddenException('Only a manager or owner can apply a discount');
+      if (dto.managerPin && this.userRepo) {
+        const mgr = await this.userRepo.findOne({ where: { pin: String(dto.managerPin) } });
+        if (!mgr || !mgr.active || ![Role.MANAGER, Role.OWNER].includes(mgr.role)) {
+          throw new ForbiddenException('Invalid manager override PIN');
+        }
+        managerOverrideBy = mgr.id;
+      } else {
+        throw new ForbiddenException('Only a manager or owner can apply a discount');
+      }
     }
     if (requestedDiscount > subtotal) throw new BadRequestException('Discount cannot exceed the subtotal');
 
-    // A coupon adds to the manual discount. Cashiers may use coupons.
+    // Automatic promotions
+    let promoDiscount = 0;
+    if (this.promotions) {
+      const activePromos = await this.promotions.findActive();
+      const promoRes = this.promotions.computeCartDiscount(
+        lineItems.map((l) => ({ productId: l.product.id, categoryId: l.product.categoryId, qty: l.qty, unitPrice: l.price })),
+        activePromos,
+      );
+      promoDiscount = Math.min(promoRes.totalDiscount, Math.max(0, subtotal - requestedDiscount));
+    }
+
+    // Loyalty points redemption (100 pts = $1.00 = 100 cents -> 1 pt = 1 cent)
+    let loyaltyRedeemed = Math.max(0, Math.round(Number(dto.loyaltyPointsRedeemed ?? 0)));
+    let loyaltyDiscount = 0;
+    if (loyaltyRedeemed > 0) {
+      if (!dto.customerId || !this.customerRepo) throw new BadRequestException('Select a customer to redeem loyalty points');
+      const cust = await this.customerRepo.findOne({ where: { id: Number(dto.customerId) } });
+      if (!cust) throw new BadRequestException('Customer not found');
+      if ((cust.loyaltyPoints ?? 0) < loyaltyRedeemed) throw new BadRequestException('Not enough loyalty points');
+      loyaltyDiscount = Math.min(loyaltyRedeemed, Math.max(0, subtotal - requestedDiscount - promoDiscount));
+      loyaltyRedeemed = loyaltyDiscount;
+    }
+
+    // A coupon adds to the manual + promo discount. Cashiers may use coupons.
     let coupon: Coupon | null = null;
     let couponDiscount = 0;
     if (dto.couponCode) {
       coupon = await this.coupons.findUsable(dto.couponCode);
-      couponDiscount = Math.min(this.coupons.computeDiscount(coupon, subtotal), subtotal - requestedDiscount);
+      couponDiscount = Math.min(this.coupons.computeDiscount(coupon, subtotal), Math.max(0, subtotal - requestedDiscount - promoDiscount - loyaltyDiscount));
     }
-    const totalDiscount = Math.min(subtotal, requestedDiscount + couponDiscount);
+    const totalDiscount = Math.min(subtotal, requestedDiscount + promoDiscount + loyaltyDiscount + couponDiscount);
 
     const totals = this.pricing.computeTotals({
       subtotalUsdCents: subtotal,
@@ -190,6 +247,7 @@ export class SalesService {
       }
 
       receiptNo = await this.genReceiptNo(manager);
+      const loyaltyEarned = dto.customerId ? Math.floor(totals.totalUsdCents / 100) : 0;
       const sale = manager.create(Sale, {
         receiptNo,
         shiftId: dto.shiftId,
@@ -209,20 +267,52 @@ export class SalesService {
         exchangeRate: exchangeRate.toString(),
         status: SaleStatus.PAID,
         idempotencyKey: dto.idempotencyKey ?? null,
+        managerOverrideBy,
+        overrideReason: dto.overrideReason ? String(dto.overrideReason).slice(0, 200) : null,
+        loyaltyPointsEarned: loyaltyEarned,
+        loyaltyPointsRedeemed: loyaltyRedeemed,
       });
       const s = await manager.save(sale);
 
       for (const l of lineItems) {
         await manager.save(manager.create(SaleItem, {
-          saleId: s.id, productId: l.product.id, name: l.product.name, price: l.price, qty: l.qty,
+          saleId: s.id,
+          productId: l.product.id,
+          name: l.displayName,
+          price: l.price,
+          costPrice: l.costPrice,
+          unitName: l.unit?.unitName ?? null,
+          unitQty: l.unit?.qtyPerUnit ?? 1,
+          qty: l.qty,
         }));
         const prod = await manager.findOne(Product, { where: { id: l.product.id }, lock: { mode: 'pessimistic_write' } });
-        if (!prod || prod.stock < l.qty) throw new BadRequestException(`Not enough stock for ${l.product.name}`);
-        prod.stock -= l.qty;
+        if (!prod || prod.stock < l.baseQty) throw new BadRequestException(`Not enough stock for ${l.product.name}`);
+        prod.stock -= l.baseQty;
         await manager.save(prod);
         await manager.save(manager.create(StockMovement, {
-          productId: l.product.id, qtyChange: -l.qty, reason: `Sale ${receiptNo}`, userId: user.id,
+          productId: l.product.id, qtyChange: -l.baseQty, reason: `Sale ${receiptNo}`, userId: user.id,
         }));
+      }
+
+      // Customer Credit (AR) & Loyalty Points
+      const creditUsdCents = payments
+        .filter((p) => p.method === 'CREDIT')
+        .reduce((sum, p) => sum + this.pricing.toUsdCents(p.amount, p.currency, exchangeRate), 0);
+      if (creditUsdCents > 0 && !dto.customerId) {
+        throw new BadRequestException('Select a customer to charge to Store Credit');
+      }
+      if (dto.customerId && this.customerRepo) {
+        const cust = await manager.findOne(Customer, { where: { id: Number(dto.customerId) }, lock: { mode: 'pessimistic_write' } });
+        if (cust) {
+          if (creditUsdCents > 0) {
+            if ((cust.creditLimit ?? 0) > 0 && (cust.creditBalance ?? 0) + creditUsdCents > cust.creditLimit) {
+              throw new BadRequestException(`Customer credit limit exceeded`);
+            }
+            cust.creditBalance = (cust.creditBalance ?? 0) + creditUsdCents;
+          }
+          cust.loyaltyPoints = Math.max(0, (cust.loyaltyPoints ?? 0) - loyaltyRedeemed + loyaltyEarned);
+          await manager.save(cust);
+        }
       }
 
       for (const p of payments) {

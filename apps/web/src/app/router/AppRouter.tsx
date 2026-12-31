@@ -12,6 +12,7 @@ const Products = lazy(() => import('@/features/products/pages/Products'));
 const Inventory = lazy(() => import('@/features/inventory/pages/Inventory'));
 const Customers = lazy(() => import('@/features/customers/pages/Customers'));
 const Coupons = lazy(() => import('@/features/coupons/pages/Coupons'));
+const Promotions = lazy(() => import('@/features/promotions/pages/Promotions'));
 const Suppliers = lazy(() => import('@/features/suppliers/pages/Suppliers'));
 const PurchaseOrders = lazy(() => import('@/features/purchasing/pages/PurchaseOrders'));
 const Shifts = lazy(() => import('@/features/shifts/pages/Shifts'));
@@ -46,6 +47,7 @@ export default function App() {
         <Route path="/inventory" element={<Protected path="/inventory"><Inventory /></Protected>} />
         <Route path="/customers" element={<Protected path="/customers"><Customers /></Protected>} />
         <Route path="/coupons" element={<Protected path="/coupons"><Coupons /></Protected>} />
+        <Route path="/promotions" element={<Protected path="/promotions"><Promotions /></Protected>} />
         <Route path="/suppliers" element={<Protected path="/suppliers"><Suppliers /></Protected>} />
         <Route path="/purchasing" element={<Protected path="/purchasing"><PurchaseOrders /></Protected>} />
         <Route path="/shifts" element={<Protected path="/shifts"><Shifts /></Protected>} />

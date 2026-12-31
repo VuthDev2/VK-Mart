@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Product } from './entities/product.entity';
 import { Category } from '../categories/entities/category.entity';
+import { ProductUnit } from './entities/product-unit.entity';
 import { AuditService } from '../audit/audit.service';
 import { PRODUCT_IMAGE_DIR, PRODUCT_IMAGE_URL_PREFIX, ensureProductImageDir } from '../../common/uploads';
 
@@ -24,12 +25,14 @@ export class ProductsService {
   constructor(
     @InjectRepository(Product) private repo: Repository<Product>,
     @InjectRepository(Category) private categoryRepo: Repository<Category>,
+    @InjectRepository(ProductUnit) private unitRepo: Repository<ProductUnit>,
     private audit: AuditService,
   ) {}
 
   private query(q?: { search?: string; category?: number; active?: string }) {
     const qb = this.repo.createQueryBuilder('p')
-      .leftJoinAndSelect('p.category', 'c');
+      .leftJoinAndSelect('p.category', 'c')
+      .leftJoinAndSelect('p.units', 'u');
     if (q?.search) {
       qb.where('(p.name ILIKE :s OR p.barcode ILIKE :b)', { s: `%${q.search}%`, b: `%${q.search}%` });
     }
@@ -54,8 +57,36 @@ export class ProductsService {
     return { items, total, page, limit };
   }
 
-  findOne(id: number) { return this.repo.findOne({ where: { id }, relations: ['category'] }); }
-  findByBarcode(bc: string) { return this.repo.findOne({ where: { barcode: bc }, relations: ['category'] }); }
+  findOne(id: number) { return this.repo.findOne({ where: { id }, relations: ['category', 'units'] }); }
+  findByBarcode(bc: string) { return this.repo.findOne({ where: { barcode: bc }, relations: ['category', 'units'] }); }
+
+  listUnits(productId: number) {
+    return this.unitRepo.find({ where: { productId }, order: { qtyPerUnit: 'ASC' } });
+  }
+
+  async addUnit(productId: number, dto: { unitName: string; barcode?: string | null; qtyPerUnit: number; price: number }) {
+    const prod = await this.repo.findOne({ where: { id: productId } });
+    if (!prod) throw new BadRequestException('Product not found');
+    const unitName = String(dto.unitName ?? '').trim();
+    const qtyPerUnit = Math.round(Number(dto.qtyPerUnit ?? 1));
+    const price = Math.round(Number(dto.price ?? 0));
+    if (!unitName) throw new BadRequestException('Unit name is required');
+    if (!Number.isInteger(qtyPerUnit) || qtyPerUnit < 1) throw new BadRequestException('Quantity per unit must be >= 1');
+    if (!Number.isInteger(price) || price < 0) throw new BadRequestException('Unit price must be >= 0');
+    const barcode = this.normalizeBarcode(dto.barcode);
+    if (barcode) {
+      const dupUnit = await this.unitRepo.findOne({ where: { barcode } });
+      if (dupUnit) throw new BadRequestException('A unit with this barcode already exists');
+      const dupProd = await this.repo.findOne({ where: { barcode } });
+      if (dupProd) throw new BadRequestException('A product with this barcode already exists');
+    }
+    return this.unitRepo.save(this.unitRepo.create({ productId, unitName: unitName.slice(0, 40), barcode, qtyPerUnit, price, active: true }));
+  }
+
+  async removeUnit(unitId: number) {
+    await this.unitRepo.delete(unitId);
+    return { ok: true };
+  }
 
   private validate(dto: any, currentId?: number) {
     if (!dto.name || !String(dto.name).trim()) throw new BadRequestException('Product name is required');

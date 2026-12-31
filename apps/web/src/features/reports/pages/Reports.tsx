@@ -5,15 +5,16 @@ import { Badge, Button, Card, EmptyState, ErrorBanner, Field, PageHeader } from 
 import { errMsg, fmtDate, fmtDateTime, khr, todayInput, usd } from '@/lib/format';
 import { useI18n } from '@/i18n';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { Download, FileText, RefreshCw } from 'lucide-react';
+import { Download, FileText, RefreshCw, TrendingUp } from 'lucide-react';
 
 export default function Reports() {
   const { user } = useAuth();
   const { t } = useI18n();
   const isOwner = user?.role === 'OWNER';
-  const [tab, setTab] = useState<'z' | 'x'>(isOwner ? 'z' : 'x');
+  const [tab, setTab] = useState<'z' | 'x' | 'pnl'>(isOwner ? 'z' : 'x');
   const [date, setDate] = useState(todayInput());
   const [z, setZ] = useState<any>(null);
+  const [pnl, setPnl] = useState<any>(null);
   const [shifts, setShifts] = useState<any[]>([]);
   const [shiftId, setShiftId] = useState('');
   const [x, setX] = useState<any>(null);
@@ -44,13 +45,15 @@ export default function Reports() {
   const loadBreakdown = async (f = from, t = to) => {
     setLoading(true); setError('');
     try {
-      const [bp, bc, d] = await Promise.all([
+      const [bp, bc, d, p] = await Promise.all([
         api.get('/reports/by-product', { params: { from: f, to: t } }),
         api.get('/reports/by-cashier', { params: { from: f, to: t } }),
         api.get('/reports/daily', { params: { from: f, to: t } }),
+        api.get('/reports/pnl', { params: { from: f, to: t } }),
       ]);
       setByProduct(bp.data); setByCashier(bc.data);
       setDaily(d.data.map((r: any) => ({ ...r, dollars: +(r.revenue / 100).toFixed(2) })));
+      setPnl(p.data);
     } catch (e) { setError(errMsg(e)); }
     finally { setLoading(false); }
   };
@@ -119,6 +122,9 @@ export default function Reports() {
         <button onClick={() => setTab('x')} className={`flex h-10 items-center gap-1.5 rounded-lg px-4 text-sm font-semibold transition-colors ${tab === 'x' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-50'}`}>
           <RefreshCw size={15} /> {t('X-Report')}
         </button>
+        <button onClick={() => setTab('pnl')} className={`flex h-10 items-center gap-1.5 rounded-lg px-4 text-sm font-semibold transition-colors ${tab === 'pnl' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-50'}`}>
+          <TrendingUp size={15} /> P&amp;L &amp; Accounting
+        </button>
       </div>
       {!isOwner && <p className="mb-4 -mt-2 text-xs text-slate-500">{t('Z-Reports are available to the owner only.')}</p>}
 
@@ -180,6 +186,57 @@ export default function Reports() {
         </Card>
       )}
 
+      {tab === 'pnl' && (
+        <Card
+          title="Profit & Loss & Accounting Summary"
+          subtitle="COGS, Gross Profit, Petty Cash Expenses, Net Profit, and AP/AR balances"
+          action={
+            <div className="flex flex-wrap items-center gap-2">
+              <input type="date" className="input w-40" value={from} onChange={(e) => setFrom(e.target.value)} />
+              <input type="date" className="input w-40" value={to} onChange={(e) => setTo(e.target.value)} />
+              <Button onClick={() => loadBreakdown(from, to)} loading={loading}>{t('Load')}</Button>
+            </div>
+          }
+        >
+          {pnl ? (
+            <div className="space-y-5">
+              <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
+                <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-4">
+                  <div className="text-xs text-slate-500">Revenue (incl. VAT)</div>
+                  <div className="mt-1 text-xl font-bold text-slate-900">{usd(pnl.revenue)}</div>
+                </div>
+                <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-4">
+                  <div className="text-xs text-slate-500">COGS</div>
+                  <div className="mt-1 text-xl font-bold text-slate-900">{usd(pnl.cogs ?? 0)}</div>
+                </div>
+                <div className="rounded-xl border border-emerald-100 bg-emerald-50/60 p-4">
+                  <div className="text-xs text-emerald-700">Gross Profit ({pnl.marginPct ?? 0}%)</div>
+                  <div className="mt-1 text-xl font-bold text-emerald-700">{usd(pnl.grossProfit ?? 0)}</div>
+                </div>
+                <div className="rounded-xl border border-amber-100 bg-amber-50/60 p-4">
+                  <div className="text-xs text-amber-700">Petty Cash Expenses</div>
+                  <div className="mt-1 text-xl font-bold text-amber-700">-{usd(pnl.expensesUsdCents ?? 0)}</div>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                  <div className="text-xs text-slate-500">Net Profit</div>
+                  <div className={`mt-1 text-xl font-bold ${(pnl.netProfit ?? 0) >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>{usd(pnl.netProfit ?? 0)}</div>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="rounded-xl border border-slate-200 p-4">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-slate-400">Accounts Payable (Suppliers Owed)</div>
+                  <div className="mt-1 text-2xl font-bold text-slate-900">{usd(pnl.apOutstandingCents ?? 0)}</div>
+                </div>
+                <div className="rounded-xl border border-slate-200 p-4">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-slate-400">Accounts Receivable (Customer Tabs)</div>
+                  <div className="mt-1 text-2xl font-bold text-slate-900">{usd(pnl.arOutstandingCents ?? 0)}</div>
+                </div>
+              </div>
+            </div>
+          ) : <EmptyState title="Load P&L" description="Choose a date range and press Load." />}
+        </Card>
+      )}
+
       <div className="mt-6">
         <Card
           title={t('Sales breakdown')}
@@ -215,10 +272,10 @@ export default function Reports() {
               {byProduct.length === 0 ? <EmptyState title={t('No product sales')} /> : (
                 <div className="max-h-80 overflow-auto scrollbar">
                   <table className="w-full text-sm">
-                    <thead className="sticky top-0 bg-white"><tr className="border-b border-slate-100 text-left text-xs text-slate-500"><th className="px-4 py-2.5 font-medium">{t('Product')}</th><th className="px-4 py-2.5 text-right font-medium">{t('Qty')}</th><th className="px-4 py-2.5 text-right font-medium">{t('Revenue')}</th></tr></thead>
+                    <thead className="sticky top-0 bg-white"><tr className="border-b border-slate-100 text-left text-xs text-slate-500"><th className="px-4 py-2.5 font-medium">{t('Product')}</th><th className="px-4 py-2.5 text-right font-medium">{t('Qty')}</th><th className="px-4 py-2.5 text-right font-medium">{t('Revenue')}</th><th className="px-4 py-2.5 text-right font-medium">Profit</th></tr></thead>
                     <tbody className="divide-y divide-slate-50">
                       {byProduct.map((p, i) => (
-                        <tr key={i}><td className="px-4 py-2.5 font-medium text-slate-800">{p.name}</td><td className="px-4 py-2.5 text-right text-slate-600">{p.qty}</td><td className="px-4 py-2.5 text-right font-semibold text-slate-900">{usd(p.revenue)}</td></tr>
+                        <tr key={i}><td className="px-4 py-2.5 font-medium text-slate-800">{p.name}</td><td className="px-4 py-2.5 text-right text-slate-600">{p.qty}</td><td className="px-4 py-2.5 text-right font-semibold text-slate-900">{usd(p.revenue)}</td><td className="px-4 py-2.5 text-right font-semibold text-emerald-700">{usd(p.grossProfit ?? 0)}</td></tr>
                       ))}
                     </tbody>
                   </table>

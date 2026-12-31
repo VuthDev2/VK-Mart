@@ -16,4 +16,5 @@ export class ReportsController {
   @Get('by-product') byProduct(@Query() q: any) { return this.svc.salesByProduct(q.from, q.to); }
   @Get('by-cashier') byCashier(@Query() q: any) { return this.svc.salesByCashier(q.from, q.to); }
   @Get('daily') daily(@Query() q: any) { return this.svc.dailySeries(q.from, q.to); }
+  @Get('pnl') pnl(@Query() q: any) { return this.svc.profitAndLoss(q.from, q.to); }
 }

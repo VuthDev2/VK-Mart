@@ -20,6 +20,25 @@ export default function PurchaseOrders() {
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
   const [receivePo, setReceivePo] = useState<any>(null);
+  const [payPo, setPayPo] = useState<any>(null);
+  const [payAmount, setPayAmount] = useState('');
+  const [payMethod, setPayMethod] = useState('CASH');
+  const [payRef, setPayRef] = useState('');
+
+  const recordPayment = async () => {
+    if (!payPo) return;
+    setSaving(true); setError('');
+    try {
+      await api.post(`/purchase-orders/${payPo.id}/payments`, {
+        amount: usdToCents(payAmount),
+        method: payMethod,
+        reference: payRef || undefined,
+      });
+      setPayPo(null); setPayAmount(''); setPayRef('');
+      await load();
+    } catch (e) { setError(errMsg(e)); }
+    finally { setSaving(false); }
+  };
 
   const load = async () => {
     setLoading(true); setError('');
@@ -84,6 +103,7 @@ export default function PurchaseOrders() {
                   <th className="px-5 py-3 font-medium">{t('Created')}</th>
                   <th className="px-5 py-3 font-medium">{t('Progress')}</th>
                   <th className="px-5 py-3 font-medium">{t('Status')}</th>
+                  <th className="px-5 py-3 font-medium">Payment (AP)</th>
                   <th className="px-5 py-3 text-right font-medium">{t('Total')}</th>
                   <th className="px-5 py-3 text-right font-medium">{t('Actions')}</th>
                 </tr>
@@ -99,8 +119,16 @@ export default function PurchaseOrders() {
                       <td className="whitespace-nowrap px-5 py-3 text-slate-500">{fmtDateTime(po.createdAt)}</td>
                       <td className="whitespace-nowrap px-5 py-3 text-slate-600">{t('{received} / {ordered} units', { received, ordered })}</td>
                       <td className="px-5 py-3"><Badge tone={statusTone(po.status)}>{po.status}</Badge></td>
+                      <td className="px-5 py-3">
+                        <Badge tone={po.paymentStatus === 'PAID' ? 'green' : po.paymentStatus === 'PARTIAL' ? 'amber' : 'slate'}>
+                          {po.paymentStatus ?? 'UNPAID'} ({usd(po.paidAmount ?? 0)})
+                        </Badge>
+                      </td>
                       <td className="whitespace-nowrap px-5 py-3 text-right font-semibold text-slate-900">{usd(po.total)}</td>
-                      <td className="whitespace-nowrap px-5 py-3 text-right">
+                      <td className="whitespace-nowrap px-5 py-3 text-right space-x-2">
+                        {po.paymentStatus !== 'PAID' && po.status !== 'CANCELLED' && (
+                          <button onClick={() => { setPayPo(po); setPayAmount(((po.total - (po.paidAmount ?? 0)) / 100).toFixed(2)); }} className="rounded-lg bg-sky-50 px-2.5 py-1 text-xs font-semibold text-sky-700 hover:bg-sky-100">Pay</button>
+                        )}
                         {po.status === 'RECEIVED' || po.status === 'CANCELLED' ? (
                           <button onClick={() => setReceivePo(po)} className="text-xs font-medium text-slate-400 hover:text-slate-600">{t('View')}</button>
                         ) : (
@@ -167,6 +195,34 @@ export default function PurchaseOrders() {
           onDone={async () => { setReceivePo(null); await load(); }}
         />
       )}
+
+      {payPo && (
+        <Modal
+          title={`Pay Supplier · PO #${String(payPo.id).padStart(4, '0')}`}
+          subtitle={payPo.supplier?.name}
+          onClose={() => setPayPo(null)}
+          width="max-w-sm"
+          footer={<>
+            <Button variant="secondary" onClick={() => setPayPo(null)} disabled={saving}>{t('Cancel')}</Button>
+            <Button loading={saving} onClick={recordPayment}>Record Payment</Button>
+          </>}
+        >
+          <div className="space-y-3">
+            <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
+              Total: <span className="font-bold text-slate-900">{usd(payPo.total)}</span> · Paid: <span className="font-bold text-emerald-700">{usd(payPo.paidAmount ?? 0)}</span> · Remaining: <span className="font-bold text-amber-700">{usd(Math.max(0, payPo.total - (payPo.paidAmount ?? 0)))}</span>
+            </div>
+            <Field label="Amount (USD)"><input className="input" type="number" min="0.01" step="0.01" value={payAmount} onChange={(e) => setPayAmount(e.target.value)} autoFocus /></Field>
+            <Field label="Method">
+              <select className="input" value={payMethod} onChange={(e) => setPayMethod(e.target.value)}>
+                <option value="CASH">Cash</option>
+                <option value="BANK">Bank Transfer / ABA / ACLEDA</option>
+                <option value="CHECK">Check</option>
+              </select>
+            </Field>
+            <Field label="Reference (optional)"><input className="input" placeholder="Invoice / Transfer ref" value={payRef} onChange={(e) => setPayRef(e.target.value)} /></Field>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
@@ -177,6 +233,7 @@ function ReceiveModal({ po, products, onClose, onDone }: { po: any; products: an
   const [now, setNow] = useState<Record<number, string>>(() =>
     Object.fromEntries(po.items.map((i: any) => [i.id, String(Math.max(0, i.qtyOrdered - i.qtyReceived))])),
   );
+  const [batches, setBatches] = useState<Record<number, { batchNo: string; expiryDate: string }>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -189,7 +246,12 @@ function ReceiveModal({ po, products, onClose, onDone }: { po: any; products: an
     if (deltas.every((d: any) => d.add === 0)) {
       setError(t('Enter at least one quantity to receive.')); return;
     }
-    const items = deltas.map((d: any) => ({ itemId: d.item.id, qtyReceived: d.item.qtyReceived + d.add }));
+    const items = deltas.map((d: any) => ({
+      itemId: d.item.id,
+      qtyReceived: d.item.qtyReceived + d.add,
+      batchNo: batches[d.item.id]?.batchNo || undefined,
+      expiryDate: batches[d.item.id]?.expiryDate || undefined,
+    }));
     if (items.some((x: any) => x.qtyReceived > po.items.find((i: any) => i.id === x.itemId).qtyOrdered)) {
       setError(t('Received quantity cannot be more than ordered.')); return;
     }
@@ -222,6 +284,7 @@ function ReceiveModal({ po, products, onClose, onDone }: { po: any; products: an
               <th className="px-4 py-2.5 text-right font-medium">{t('Received')}</th>
               <th className="px-4 py-2.5 text-right font-medium">{t('Unit cost')}</th>
               {editable && <th className="px-4 py-2.5 text-center font-medium">{t('Receive now')}</th>}
+              {editable && <th className="px-4 py-2.5 font-medium">Batch / Expiry</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -239,6 +302,25 @@ function ReceiveModal({ po, products, onClose, onDone }: { po: any; products: an
                       value={now[i.id] ?? '0'}
                       onChange={(e) => setNow({ ...now, [i.id]: e.target.value })}
                     />
+                  </td>
+                )}
+                {editable && (
+                  <td className="px-4 py-2.5">
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        placeholder="Batch #"
+                        className="h-9 w-24 rounded-lg border border-slate-200 px-2 text-xs outline-none focus:border-emerald-500"
+                        value={batches[i.id]?.batchNo ?? ''}
+                        onChange={(e) => setBatches({ ...batches, [i.id]: { batchNo: e.target.value, expiryDate: batches[i.id]?.expiryDate ?? '' } })}
+                      />
+                      <input
+                        type="date"
+                        className="h-9 rounded-lg border border-slate-200 px-2 text-xs outline-none focus:border-emerald-500"
+                        value={batches[i.id]?.expiryDate ?? ''}
+                        onChange={(e) => setBatches({ ...batches, [i.id]: { batchNo: batches[i.id]?.batchNo ?? '', expiryDate: e.target.value } })}
+                      />
+                    </div>
                   </td>
                 )}
               </tr>

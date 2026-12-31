@@ -9,6 +9,7 @@ export default function Inventory() {
   const { t } = useI18n();
   const [products, setProducts] = useState<any[]>([]);
   const [movements, setMovements] = useState<any[]>([]);
+  const [expiring, setExpiring] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [modal, setModal] = useState<any | null>(null);
@@ -26,8 +27,12 @@ export default function Inventory() {
   const load = async () => {
     setLoading(true); setError('');
     try {
-      const [p, m] = await Promise.all([api.get('/products'), api.get('/stock/movements')]);
-      setProducts(p.data); setMovements(m.data);
+      const [p, m, ex] = await Promise.all([
+        api.get('/products'),
+        api.get('/stock/movements'),
+        api.get('/stock/expiring', { params: { days: 45 } }).catch(() => ({ data: [] })),
+      ]);
+      setProducts(p.data); setMovements(m.data); setExpiring(ex.data ?? []);
     } catch (e) { setError(errMsg(e)); }
     finally { setLoading(false); }
   };
@@ -126,6 +131,19 @@ export default function Inventory() {
               <button key={p.id} onClick={() => openAdjust(p.id)} className="rounded-full border border-amber-200 bg-white px-3 py-1.5 text-xs font-medium text-amber-800 hover:border-amber-400">
                 {t('{name} · {n} left (min {min})', { name: p.name, n: p.stock, min: p.minStock })}
               </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {expiring.length > 0 && (
+        <div className="mt-4 rounded-2xl border border-rose-200 bg-rose-50/70 p-4">
+          <div className="mb-2 text-sm font-semibold text-rose-800">Near-Expiry &amp; Expired Batches (Next 45 Days · FEFO)</div>
+          <div className="flex flex-wrap gap-2">
+            {expiring.map((b) => (
+              <span key={b.id} className="rounded-full border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-800">
+                {b.product?.name ?? `#${b.productId}`} · Batch {b.batchNo} · Exp {b.expiryDate} ({b.qtyRemaining} units)
+              </span>
             ))}
           </div>
         </div>

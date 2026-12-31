@@ -1,4 +1,4 @@
-import { IsNotEmpty, IsNumberString, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsNotEmpty, IsNumberString, IsObject, IsOptional, IsString, MaxLength } from 'class-validator';
 
 export class UpdateSettingsDto {
   @IsOptional()
@@ -36,4 +36,8 @@ export class UpdateSettingsDto {
   @IsString()
   @MaxLength(500)
   logoUrl?: string | null;
+
+  @IsOptional()
+  @IsObject()
+  config?: Record<string, any>;
 }

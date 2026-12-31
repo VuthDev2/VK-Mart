@@ -12,6 +12,7 @@ export function ReceiptBody({ receipt, settings }: { receipt: any; settings: any
   return (
     <div id="receipt-print" className="mx-auto w-full max-w-[80mm] bg-white px-4 py-5 font-mono text-[11px] leading-relaxed text-slate-900" style={{ fontFamily: "'Noto Sans Khmer', 'Inter', monospace" }}>
       <div className="text-center">
+        <img src={settings?.logoUrl || '/logo.png'} alt={settings?.shopName ?? 'VK Mart'} className="mx-auto mb-1.5 h-10 w-10 object-contain" />
         <div className="text-[15px] font-bold tracking-wide">{settings?.shopName ?? 'VK Mart'}</div>
         {settings?.address && <div className="text-[10px] text-slate-600">{settings.address}</div>}
         {settings?.phone && <div className="text-[10px] text-slate-600">Tel: {settings.phone}</div>}

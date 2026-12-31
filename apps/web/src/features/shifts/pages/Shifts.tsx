@@ -3,9 +3,9 @@ import { Link } from 'react-router-dom';
 import api from '@/services/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { Badge, Button, Card, EmptyState, ErrorBanner, Field, Modal, PageHeader, Spinner } from '@/components/ui';
-import { errMsg, fmtDateTime, usd, khr } from '@/lib/format';
+import { errMsg, fmtDateTime, usd, usdToCents, khr } from '@/lib/format';
 import { useI18n } from '@/i18n';
-import { Clock, FileText, Lock, Unlock, ShoppingCart } from 'lucide-react';
+import { Clock, FileText, Lock, Unlock, ShoppingCart, Receipt } from 'lucide-react';
 
 export default function Shifts() {
   const { t } = useI18n();
@@ -26,6 +26,10 @@ export default function Shifts() {
   const [closeError, setCloseError] = useState('');
   const [result, setResult] = useState<any>(null);
   const [busy, setBusy] = useState(false);
+  const [pettyCash, setPettyCash] = useState<any[]>([]);
+  const [pettyOpen, setPettyOpen] = useState(false);
+  const [pettyForm, setPettyForm] = useState({ category: 'Ice / Supplies', description: '', currency: 'USD', amount: '' });
+  const [pettySaving, setPettySaving] = useState(false);
 
   const load = async () => {
     setLoading(true); setError('');
@@ -35,10 +39,36 @@ export default function Shifts() {
         api.get('/shifts'),
       ]);
       setShift(o.data); setHistory(h.data);
+      if (o.data?.id) {
+        const pc = await api.get('/petty-cash', { params: { shiftId: o.data.id } }).catch(() => ({ data: [] }));
+        setPettyCash(pc.data ?? []);
+      } else {
+        setPettyCash([]);
+      }
     } catch (e) { setError(errMsg(e)); }
     finally { setLoading(false); }
   };
   useEffect(() => { load(); }, []);
+
+  const addPettyCash = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!shift) return;
+    setPettySaving(true); setError('');
+    try {
+      const amt = pettyForm.currency === 'KHR' ? Math.round(+pettyForm.amount || 0) : usdToCents(pettyForm.amount);
+      await api.post('/petty-cash', {
+        shiftId: shift.id,
+        category: pettyForm.category,
+        description: pettyForm.description,
+        currency: pettyForm.currency,
+        amount: amt,
+      });
+      setPettyOpen(false);
+      setPettyForm({ category: 'Ice / Supplies', description: '', currency: 'USD', amount: '' });
+      await load();
+    } catch (err) { setError(errMsg(err)); }
+    finally { setPettySaving(false); }
+  };
 
   const openShift = async () => {
     setBusy(true); setError('');
@@ -97,12 +127,26 @@ export default function Shifts() {
             <div className="rounded-xl bg-slate-50 p-4"><div className="text-xs text-slate-500">{t('Opening USD')}</div><div className="mt-1 font-semibold text-slate-900">{usd(shift.openingCashUsd)}</div></div>
             <div className="rounded-xl bg-slate-50 p-4"><div className="text-xs text-slate-500">{t('Opening KHR')}</div><div className="mt-1 font-semibold text-slate-900">{khr(shift.openingCashKhr)}</div></div>
             <div className="flex items-center sm:col-span-2 sm:justify-end">
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                <Button variant="secondary" icon={<Receipt size={16} />} onClick={() => setPettyOpen(true)}>Petty Cash</Button>
                 <Button variant="secondary" icon={<FileText size={16} />} onClick={viewX}>{t('X-Report')}</Button>
                 <Button variant="danger" icon={<Lock size={16} />} onClick={openClose}>{t('Close shift')}</Button>
               </div>
             </div>
           </div>
+          {pettyCash.length > 0 && (
+            <div className="mt-4 rounded-xl border border-amber-100 bg-amber-50/50 p-3.5">
+              <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-amber-800">Petty Cash Expenses ({pettyCash.length})</div>
+              <div className="space-y-1.5 text-xs">
+                {pettyCash.map((pc) => (
+                  <div key={pc.id} className="flex items-center justify-between text-slate-700">
+                    <span><span className="font-semibold">{pc.category}</span> · {pc.description}</span>
+                    <span className="font-bold text-amber-800">-{pc.currency === 'KHR' ? khr(pc.amount) : usd(pc.amount)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           {xReport && (
             <div className="mt-4 rounded-xl border border-emerald-100 bg-emerald-50/60 p-4">
               <div className="mb-3 flex items-center justify-between">
@@ -237,6 +281,45 @@ export default function Shifts() {
             </div>
           </div>
           <p className="mt-3 text-xs text-slate-500">{t('The shift report is saved and can be viewed in the history table.')}</p>
+        </Modal>
+      )}
+
+      {pettyOpen && (
+        <Modal
+          title="Record Petty Cash Expense"
+          subtitle="Cash paid out of the register drawer"
+          onClose={() => setPettyOpen(false)}
+          width="max-w-md"
+        >
+          <form onSubmit={addPettyCash} className="space-y-4">
+            <Field label="Category">
+              <select className="input" value={pettyForm.category} onChange={(e) => setPettyForm({ ...pettyForm, category: e.target.value })}>
+                <option value="Ice / Supplies">Ice / Supplies</option>
+                <option value="Delivery / TukTuk">Delivery / TukTuk</option>
+                <option value="Utilities">Utilities</option>
+                <option value="Staff Meal">Staff Meal</option>
+                <option value="Other">Other</option>
+              </select>
+            </Field>
+            <Field label="Description">
+              <input className="input" required placeholder="e.g. Ice for drink cooler" value={pettyForm.description} onChange={(e) => setPettyForm({ ...pettyForm, description: e.target.value })} />
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Currency">
+                <select className="input" value={pettyForm.currency} onChange={(e) => setPettyForm({ ...pettyForm, currency: e.target.value })}>
+                  <option value="USD">USD ($)</option>
+                  <option value="KHR">KHR (៛)</option>
+                </select>
+              </Field>
+              <Field label="Amount">
+                <input className="input" type="number" min="0" step={pettyForm.currency === 'KHR' ? '100' : '0.01'} required value={pettyForm.amount} onChange={(e) => setPettyForm({ ...pettyForm, amount: e.target.value })} />
+              </Field>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="secondary" onClick={() => setPettyOpen(false)}>Cancel</Button>
+              <Button type="submit" loading={pettySaving}>Save Expense</Button>
+            </div>
+          </form>
         </Modal>
       )}
     </div>

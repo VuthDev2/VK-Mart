@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { StockMovement } from './entities/stock-movement.entity';
+import { StockBatch } from './entities/stock-batch.entity';
 import { Product } from '../products/entities/product.entity';
 import { AuditService } from '../audit/audit.service';
 
@@ -11,6 +12,7 @@ export class StockService {
     @InjectRepository(StockMovement) private smRepo: Repository<StockMovement>,
     @InjectRepository(Product) private prodRepo: Repository<Product>,
     private audit: AuditService,
+    @Optional() @InjectRepository(StockBatch) private batchRepo?: Repository<StockBatch>,
     @Optional() private ds?: DataSource,
   ) {}
 
@@ -82,5 +84,19 @@ export class StockService {
 
     await this.audit.log(userId, 'STOCK_COUNTED', 'stock', null, { items: results.map((r) => ({ productId: r.productId, diff: r.diff })) });
     return results;
+  }
+
+  async expiringBatches(days = 45) {
+    if (!this.batchRepo) return [];
+    const cutoff = new Date();
+    cutoff.setDate(cutoff.getDate() + Math.max(0, days));
+    const cutoffStr = cutoff.toISOString().slice(0, 10);
+    return this.batchRepo.createQueryBuilder('b')
+      .leftJoinAndSelect('b.product', 'p')
+      .where('b.qtyRemaining > 0')
+      .andWhere('b.expiryDate IS NOT NULL')
+      .andWhere('b.expiryDate <= :cutoff', { cutoff: cutoffStr })
+      .orderBy('b.expiryDate', 'ASC')
+      .getMany();
   }
 }

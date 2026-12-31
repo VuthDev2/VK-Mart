@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
 import { useI18n } from '@/i18n';
@@ -7,7 +7,7 @@ import { errMsg } from '@/lib/format';
 import { Button, ErrorBanner, Field, Modal } from '@/components/ui';
 import {
   LayoutDashboard, ShoppingCart, ReceiptText, Clock, Package, Boxes, Truck, Building2, Users,
-  BarChart3, UserCog, Settings, ScrollText, LogOut, Store, Menu, X, Languages, KeyRound, Ticket,
+  BarChart3, UserCog, Settings, ScrollText, LogOut, Menu, X, Languages, KeyRound, Ticket, Sparkles, ChevronsUpDown,
 } from 'lucide-react';
 
 type NavItem = { to: string; label: string; icon: React.ElementType; roles: string[]; end?: boolean };
@@ -31,6 +31,7 @@ const groups: { title: string; items: NavItem[] }[] = [
       { to: '/suppliers', label: 'Suppliers', icon: Building2, roles: ['MANAGER', 'OWNER'] },
       { to: '/customers', label: 'Customers', icon: Users, roles: ['MANAGER', 'OWNER'] },
       { to: '/coupons', label: 'Coupons', icon: Ticket, roles: ['MANAGER', 'OWNER'] },
+      { to: '/promotions', label: 'Promotions', icon: Sparkles, roles: ['MANAGER', 'OWNER'] },
     ],
   },
   {
@@ -55,7 +56,20 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const nav = useNavigate();
   const [open, setOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const userMenuRef = useRef<HTMLDivElement>(null);
   const role = user?.role ?? '';
+
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) setUserMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setUserMenuOpen(false); };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey); };
+  }, [userMenuOpen]);
 
   const visibleGroups = groups
     .map((g) => ({ ...g, items: g.items.filter((i) => i.roles.includes(role)) }))
@@ -65,9 +79,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     <div className="flex h-full flex-col bg-white">
       <div className="flex h-16 items-center justify-between border-b border-slate-100 px-5">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm shadow-emerald-600/30">
-            <Store size={19} strokeWidth={2.2} />
-          </div>
+          <img src="/logo.png" alt="VK Mart" className="h-9 w-9 rounded-xl border border-slate-100 bg-white object-contain p-0.5 shadow-sm" />
           <div>
             <div className="text-[15px] font-bold leading-tight text-slate-900">VK Mart POS</div>
             <div className="text-[11px] text-slate-400">{t('Point of Sale')}</div>
@@ -92,8 +104,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                     end={i.end}
                     onClick={() => setOpen(false)}
                     className={({ isActive }) =>
-                      `flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm font-medium transition-colors ${
-                        isActive ? 'bg-emerald-50 text-emerald-700' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                      `flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm font-medium transition-colors ${isActive ? 'bg-emerald-50 text-emerald-700' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
                       }`
                     }
                   >
@@ -111,8 +122,41 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         ))}
       </nav>
 
-      <div className="border-t border-slate-100 p-3">
-        <div className="mb-2 flex items-center gap-3 rounded-xl px-2 py-2">
+      <div className="relative border-t border-slate-100 p-3" ref={userMenuRef}>
+        {userMenuOpen && (
+          <div className="animate-in absolute bottom-full left-3 right-3 z-50 mb-2 overflow-hidden rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl">
+            <button
+              onClick={() => { setLang(lang === 'en' ? 'km' : 'en'); setUserMenuOpen(false); }}
+              className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
+              aria-label={t('Language')}
+            >
+              <Languages size={17} className="text-slate-400" />
+              <span className="flex-1 text-left">{lang === 'en' ? 'ភាសាខ្មែរ' : 'English'}</span>
+              <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-500">{lang}</span>
+            </button>
+            <button
+              onClick={() => { setUserMenuOpen(false); setPasswordOpen(true); setOpen(false); }}
+              className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
+            >
+              <KeyRound size={17} className="text-slate-400" />
+              {t('Change password')}
+            </button>
+            <div className="my-1 border-t border-slate-100" />
+            <button
+              onClick={() => { setUserMenuOpen(false); void logout(); nav('/login'); }}
+              className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-sm font-medium text-red-600 transition-colors hover:bg-red-50"
+            >
+              <LogOut size={17} />
+              {t('Sign out')}
+            </button>
+          </div>
+        )}
+        <button
+          onClick={() => setUserMenuOpen((v) => !v)}
+          className="flex min-h-12 w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-slate-50"
+          aria-expanded={userMenuOpen}
+          aria-label="Account menu"
+        >
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-sm font-bold text-emerald-700">
             {(user?.name ?? '?').charAt(0).toUpperCase()}
           </div>
@@ -120,35 +164,14 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             <div className="truncate text-sm font-semibold text-slate-900">{user?.name}</div>
             <div className="text-[11px] text-slate-500">{roleLabel[role] ?? role}</div>
           </div>
-        </div>
-        <button
-          onClick={() => setLang(lang === 'en' ? 'km' : 'en')}
-          className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
-          aria-label={t('Language')}
-        >
-          <Languages size={18} className="text-slate-400" />
-          {lang === 'en' ? 'ភាសាខ្មែរ' : 'English'}
-        </button>
-        <button
-          onClick={() => { setPasswordOpen(true); setOpen(false); }}
-          className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
-        >
-          <KeyRound size={18} className="text-slate-400" />
-          {t('Change password')}
-        </button>
-        <button
-          onClick={() => { void logout(); nav('/login'); }}
-          className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-sm font-medium text-slate-600 transition-colors hover:bg-red-50 hover:text-red-600"
-        >
-          <LogOut size={18} className="text-slate-400" />
-          {t('Sign out')}
+          <ChevronsUpDown size={16} className="shrink-0 text-slate-400" />
         </button>
       </div>
     </div>
   );
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[#f6f8f7]">
+    <div className="flex h-dvh overflow-hidden bg-[#f6f8f7]">
       <aside className="hidden w-64 shrink-0 border-r border-slate-200/70 lg:block">{sidebar}</aside>
 
       {open && (
@@ -164,7 +187,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             <Menu size={20} />
           </button>
           <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-600 text-white"><Store size={16} /></span>
+            <img src="/logo.png" alt="VK Mart" className="h-8 w-8 rounded-lg border border-slate-100 bg-white object-contain p-0.5" />
             VK Mart POS
           </div>
           <div className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-100 text-sm font-bold text-emerald-700">

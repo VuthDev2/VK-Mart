@@ -35,6 +35,44 @@ export default function Products() {
   const [importError, setImportError] = useState('');
   const [importResult, setImportResult] = useState<any | null>(null);
   const [importing, setImporting] = useState(false);
+  const [unitsProd, setUnitsProd] = useState<any | null>(null);
+  const [unitForm, setUnitForm] = useState({ unitName: '', qtyPerUnit: '6', price: '', barcode: '' });
+  const [unitError, setUnitError] = useState('');
+  const [unitSaving, setUnitSaving] = useState(false);
+
+  const openUnits = async (p: any) => {
+    setUnitError('');
+    setUnitForm({ unitName: '', qtyPerUnit: '6', price: '', barcode: '' });
+    setUnitsProd(p);
+  };
+  const addUnit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!unitsProd) return;
+    setUnitSaving(true); setUnitError('');
+    try {
+      await api.post(`/products/${unitsProd.id}/units`, {
+        unitName: unitForm.unitName,
+        qtyPerUnit: +unitForm.qtyPerUnit || 1,
+        price: usdToCents(unitForm.price),
+        barcode: unitForm.barcode || null,
+      });
+      const updated = await api.get(`/products/${unitsProd.id}`);
+      setUnitsProd(updated.data);
+      setUnitForm({ unitName: '', qtyPerUnit: '6', price: '', barcode: '' });
+      await load(page);
+    } catch (err) { setUnitError(errMsg(err)); }
+    finally { setUnitSaving(false); }
+  };
+  const deleteUnit = async (unitId: number) => {
+    if (!unitsProd) return;
+    setUnitError('');
+    try {
+      await api.delete(`/products/units/${unitId}`);
+      const updated = await api.get(`/products/${unitsProd.id}`);
+      setUnitsProd(updated.data);
+      await load(page);
+    } catch (err) { setUnitError(errMsg(err)); }
+  };
 
   const load = async (targetPage = page) => {
     setLoading(true); setError('');
@@ -221,6 +259,7 @@ export default function Products() {
                     </td>
                     <td className="whitespace-nowrap px-5 py-3 text-right">
                       <div className="inline-flex items-center gap-1">
+                        <button onClick={() => openUnits(p)} className="rounded-lg px-2 py-1 text-xs font-semibold text-sky-700 hover:bg-sky-50" title="Pack / Case Units">Units ({(p.units ?? []).length})</button>
                         <button onClick={() => openEdit(p)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800" title={t('Edit')}><Pencil size={15} /></button>
                         {p.active && <button onClick={() => deactivate(p)} className="rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600" title={t('Deactivate')}><EyeOff size={15} /></button>}
                       </div>
@@ -353,6 +392,41 @@ export default function Products() {
                 )}
               </div>
             )}
+          </div>
+        </Modal>
+      )}
+
+      {unitsProd && (
+        <Modal
+          title={`Sellable Units · ${unitsProd.name}`}
+          subtitle={`Base unit: 1 × ${usd(unitsProd.price)}. Add Case or 6-Pack barcodes for fast checkout.`}
+          onClose={() => setUnitsProd(null)}
+          width="max-w-lg"
+        >
+          <div className="space-y-4">
+            <ErrorBanner message={unitError} />
+            {(unitsProd.units ?? []).length > 0 && (
+              <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+                {(unitsProd.units ?? []).map((u: any) => (
+                  <div key={u.id} className="flex items-center justify-between px-4 py-2.5 text-sm">
+                    <div>
+                      <div className="font-semibold text-slate-900">{u.unitName} ({u.qtyPerUnit} base units)</div>
+                      <div className="text-xs text-slate-500">Barcode: {u.barcode || '—'} · Price: {usd(u.price)}</div>
+                    </div>
+                    <button onClick={() => deleteUnit(u.id)} className="rounded-lg px-2 py-1 text-xs font-semibold text-red-600 hover:bg-red-50">Remove</button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <form onSubmit={addUnit} className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-4">
+              <Field label="Unit Name"><input className="input" required placeholder="e.g. Case 24" value={unitForm.unitName} onChange={(e) => setUnitForm({ ...unitForm, unitName: e.target.value })} /></Field>
+              <Field label="Base Units Inside"><input className="input" type="number" min="1" required value={unitForm.qtyPerUnit} onChange={(e) => setUnitForm({ ...unitForm, qtyPerUnit: e.target.value })} /></Field>
+              <Field label="Unit Price (USD)"><input className="input" type="number" min="0" step="0.01" required value={unitForm.price} onChange={(e) => setUnitForm({ ...unitForm, price: e.target.value })} /></Field>
+              <Field label="Unit Barcode (optional)"><input className="input" placeholder="Scan pack barcode" value={unitForm.barcode} onChange={(e) => setUnitForm({ ...unitForm, barcode: e.target.value })} /></Field>
+              <div className="col-span-2 flex justify-end">
+                <Button type="submit" loading={unitSaving} size="sm">Add Unit</Button>
+              </div>
+            </form>
           </div>
         </Modal>
       )}

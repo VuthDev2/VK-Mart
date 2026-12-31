@@ -14,4 +14,5 @@ export class PurchaseOrdersController {
   @Get(':id') findOne(@Param('id', ParseIntPipe) id: number) { return this.svc.findOne(id); }
   @Post() create(@Body() body: CreatePurchaseOrderDto, @Request() req: any) { return this.svc.create(body, req.user.id); }
   @Post(':id/receive') receive(@Param('id', ParseIntPipe) id: number, @Body() body: ReceivePurchaseOrderDto, @Request() req: any) { return this.svc.receive(id, body, req.user.id); }
+  @Post(':id/payments') addPayment(@Param('id', ParseIntPipe) id: number, @Body() body: any, @Request() req: any) { return this.svc.addPayment(id, body, req.user.id); }
 }
