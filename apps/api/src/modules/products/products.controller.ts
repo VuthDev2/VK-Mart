@@ -1,7 +1,7 @@
 import { Controller, Get, Post, Put, Delete, Body, Param, ParseIntPipe, Query, UseGuards, UploadedFile, UseInterceptors, BadRequestException, Request } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ProductsService, MAX_PRODUCT_IMAGE_BYTES, isAllowedProductImage } from './products.service';
-import { CreateProductDto, ImportProductsDto, UpdateProductDto } from './dto/product.dto';
+import { BulkProductsDto, CreateProductDto, ImportProductsDto, UpdateProductDto } from './dto/product.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -22,6 +22,7 @@ export class ProductsController {
   @Put(':id') @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') update(@Param('id', ParseIntPipe) id: number, @Body() body: UpdateProductDto, @Request() req: any) { return this.svc.update(id, body, req.user?.id ?? null); }
   @Delete(':id') @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') deactivate(@Param('id', ParseIntPipe) id: number, @Request() req: any) { return this.svc.deactivate(id, req.user?.id ?? null); }
   @Post('import') @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') importCsv(@Body() body: ImportProductsDto) { return this.svc.importCsv(body.rows); }
+  @Post('bulk') @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER') bulk(@Body() body: BulkProductsDto, @Request() req: any) { return this.svc.bulkAction(body, req.user?.id ?? null); }
   @Post(':id/image')
   @UseGuards(RolesGuard) @Roles('MANAGER', 'OWNER')
   @UseInterceptors(FileInterceptor('image', {

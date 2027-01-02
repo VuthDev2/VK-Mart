@@ -83,5 +83,7 @@ textarea.input { height: auto; padding: 0.65rem 0.875rem; }
   body * { visibility: hidden; }
   #receipt-print, #receipt-print * { visibility: visible; }
   #receipt-print { position: absolute; left: 0; top: 0; width: 80mm; padding: 0; margin: 0; font-size: 11px; }
-  @page { margin: 4mm; size: 80mm auto; }
+  #label-print-sheet, #label-print-sheet * { visibility: visible; }
+  #label-print-sheet { position: absolute; left: 0; top: 0; width: 100%; padding: 4mm; margin: 0; }
+  @page { margin: 4mm; }
 }

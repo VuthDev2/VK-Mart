@@ -10,10 +10,12 @@ import { useI18n } from '@/i18n';
 import { useOnlineStatus } from '@/hooks/useOnlineStatus';
 import { QrCodeSvg } from '@/components/shared/QrCodeSvg';
 import { ManagerPinModal } from '@/components/shared/ManagerPinModal';
+import { BarcodeScannerModal } from '@/components/shared/BarcodeScannerModal';
 import { buildKhqrPayload, parseScaleBarcode } from '@/lib/khqr';
+import { broadcastCustomerDisplay, openCustomerDisplayWindow } from '@/lib/customerDisplay';
 import { enqueueOfflineSale, listOfflineSales, loadCatalogCache, saveCatalogCache, syncPendingSales } from '@/lib/offlinePos';
 import {
-  Search, ScanBarcode, Plus, Minus, Trash2, ShoppingCart, Clock, WifiOff, Banknote, QrCode, CreditCard, SplitSquareHorizontal, X,
+  Search, ScanBarcode, Camera, Monitor, Plus, Minus, Trash2, ShoppingCart, Clock, WifiOff, Banknote, QrCode, CreditCard, SplitSquareHorizontal, X,
   PauseCircle, Archive, Ticket, Play, RefreshCw, ShieldCheck, Sparkles, Coins,
 } from 'lucide-react';
 
@@ -61,6 +63,11 @@ export default function Sales() {
   const [redeemPoints, setRedeemPoints] = useState(false);
   const [offlineQueueCount, setOfflineQueueCount] = useState(0);
   const [syncingOffline, setSyncingOffline] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [totalProducts, setTotalProducts] = useState(0);
+  const [posPage, setPosPage] = useState(1);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const POS_PAGE_SIZE = 48;
   const online = useOnlineStatus();
   const idemRef = useRef<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -77,7 +84,9 @@ export default function Sales() {
       const res = await syncPendingSales();
       await refreshOfflineCount();
       if (res.synced > 0) {
-        api.get('/products').then((p) => setProducts(p.data.filter((x: Product) => x.active))).catch(() => {});
+        api.get('/products/page', { params: { active: 'true', page: 1, limit: POS_PAGE_SIZE } })
+          .then((p) => { setProducts(p.data.items ?? []); setTotalProducts(p.data.total ?? 0); setPosPage(1); })
+          .catch(() => {});
       }
     } finally {
       setSyncingOffline(false);
@@ -88,15 +97,19 @@ export default function Sales() {
     setLoading(true); setError('');
     try {
       const [c, p, s, sh, cu, hs, pr] = await Promise.all([
-        api.get('/categories'), api.get('/products'), api.get('/settings'),
+        api.get('/categories'),
+        api.get('/products/page', { params: { active: 'true', page: 1, limit: POS_PAGE_SIZE } }),
+        api.get('/settings'),
         api.get('/shifts/open').catch(() => ({ data: null })),
         api.get('/customers').catch(() => ({ data: [] })),
         api.get('/held-sales').catch(() => ({ data: [] })),
         api.get('/promotions/active').catch(() => ({ data: [] })),
       ]);
-      const activeProds = p.data.filter((x: Product) => x.active);
+      const activeProds = p.data?.items ?? [];
       setCategories(c.data);
       setProducts(activeProds);
+      setTotalProducts(p.data?.total ?? activeProds.length);
+      setPosPage(1);
       setSettings(s.data);
       setShift(sh.data);
       setCustomers(cu.data);
@@ -122,6 +135,7 @@ export default function Sales() {
       if (p && p.length) {
         setCategories(c ?? []);
         setProducts(p);
+        setTotalProducts(p.length);
         setSettings(s);
         setShift(sh);
         setCustomers(cu ?? []);
@@ -135,6 +149,58 @@ export default function Sales() {
     }
   };
   useEffect(() => { load(); }, []);
+
+  // Server-side debounced search & category filter for large catalogs
+  const didMountFilter = useRef(false);
+  useEffect(() => {
+    if (!didMountFilter.current) { didMountFilter.current = true; return; }
+    if (!online) return;
+    const timer = setTimeout(async () => {
+      try {
+        const r = await api.get('/products/page', {
+          params: {
+            active: 'true',
+            page: 1,
+            limit: POS_PAGE_SIZE,
+            ...(search.trim() ? { search: search.trim() } : {}),
+            ...(catFilter ? { category: catFilter } : {}),
+          },
+        });
+        setProducts(r.data?.items ?? []);
+        setTotalProducts(r.data?.total ?? 0);
+        setPosPage(1);
+      } catch {
+        // Keep current list if transient network error
+      }
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [search, catFilter, online]);
+
+  const loadMoreProducts = async () => {
+    if (loadingMore || !online) return;
+    const nextPage = posPage + 1;
+    setLoadingMore(true);
+    try {
+      const r = await api.get('/products/page', {
+        params: {
+          active: 'true',
+          page: nextPage,
+          limit: POS_PAGE_SIZE,
+          ...(search.trim() ? { search: search.trim() } : {}),
+          ...(catFilter ? { category: catFilter } : {}),
+        },
+      });
+      const more: Product[] = r.data?.items ?? [];
+      setProducts((prev) => {
+        const seen = new Set(prev.map((x) => x.id));
+        return [...prev, ...more.filter((x) => !seen.has(x.id))];
+      });
+      setTotalProducts(r.data?.total ?? totalProducts);
+      setPosPage(nextPage);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   useEffect(() => {
     if (online) handleSyncOffline();
@@ -211,12 +277,11 @@ export default function Sales() {
     });
   };
 
-  const handleScan = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key !== 'Enter') return;
-    const code = search.trim();
+  const processBarcode = async (rawCode: string) => {
+    const code = rawCode.trim();
     if (!code) return;
 
-    // 1. Check unit barcodes (Case / 6-Pack)
+    // 1. Check unit barcodes (Case / 6-Pack) in loaded page
     for (const p of products) {
       const unitMatch = (p.units ?? []).find((u) => u.active && u.barcode && u.barcode.toLowerCase() === code.toLowerCase());
       if (unitMatch) {
@@ -244,18 +309,41 @@ export default function Sales() {
       }
     }
 
-    // 3. Standard product barcode
+    // 3. Standard product barcode in loaded page
     const match = products.find((p) => p.barcode && p.barcode.toLowerCase() === code.toLowerCase());
     if (match) {
       addToCart(match);
       setSearch('');
       setScanError('');
       requestAnimationFrame(() => searchRef.current?.focus());
-    } else {
-      const named = filtered.length === 1 ? filtered[0] : null;
-      if (named) { addToCart(named); setSearch(''); requestAnimationFrame(() => searchRef.current?.focus()); }
-      else setScanError(t('No product matches barcode "{code}".', { code }));
+      return;
     }
+
+    // 4. Server-side barcode lookup for catalogs larger than the loaded page
+    if (online) {
+      try {
+        const r = await api.get(`/products/barcode/${encodeURIComponent(code)}`);
+        const found = r.data;
+        if (found && found.active) {
+          addToCart(found, found.matchedUnit);
+          setSearch('');
+          setScanError('');
+          requestAnimationFrame(() => searchRef.current?.focus());
+          return;
+        }
+      } catch {
+        // Fall through to single-result or not-found handling
+      }
+    }
+
+    const named = filtered.length === 1 ? filtered[0] : null;
+    if (named) { addToCart(named); setSearch(''); requestAnimationFrame(() => searchRef.current?.focus()); }
+    else setScanError(t('No product matches barcode "{code}".', { code }));
+  };
+
+  const handleScan = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter') return;
+    void processBarcode(search);
   };
 
   // Keyboard-first POS hotkeys (F1 Search, F2 Hold, F4 Pay, F8 Clear)
@@ -387,6 +475,42 @@ export default function Sales() {
   const total = taxable + tax;
   const totalKhr = Math.round(((total / 100) * rate) / 100) * 100;
 
+  // Broadcast live cart / receipt state to Customer Display second screen
+  useEffect(() => {
+    const shopName = settings?.shopName ?? 'VK Mart';
+    const logoUrl = settings?.logoUrl ?? '/logo.png';
+    if (receipt) {
+      broadcastCustomerDisplay({
+        type: 'SALE_COMPLETE',
+        shopName,
+        logoUrl,
+        receiptNo: receipt.receiptNo ?? '',
+        total: receipt.total ?? 0,
+        totalKhr: receipt.totalKhr ?? Math.round(((receipt.total ?? 0) / 100) * rate),
+        changeUsd: receipt.changeUsd ?? 0,
+        changeKhr: receipt.changeKhr ?? 0,
+      });
+      return;
+    }
+    if (!cart.length) {
+      broadcastCustomerDisplay({ type: 'IDLE', shopName, logoUrl, exchangeRate: rate });
+      return;
+    }
+    if (!payOpen) {
+      broadcastCustomerDisplay({
+        type: 'CART_UPDATE',
+        shopName,
+        logoUrl,
+        exchangeRate: rate,
+        items: cart.map((i) => ({ name: i.name, unitName: i.unitName, qty: i.qty, price: i.price })),
+        subtotal,
+        discount: discount + promoDiscount + loyaltyPointsRedeemed + couponDiscount,
+        tax,
+        total,
+      });
+    }
+  }, [cart, subtotal, discount, promoDiscount, loyaltyPointsRedeemed, couponDiscount, tax, total, rate, settings, receipt, payOpen]);
+
   const openShift = async (openingUsd: number, openingKhr: number) => {
     setError('');
     try {
@@ -512,6 +636,16 @@ export default function Sales() {
               />
             </div>
             <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                icon={<Camera size={16} />}
+                onClick={() => setScannerOpen(true)}
+                title={t('Scan Barcode with Camera')}
+                aria-label={t('Scan Barcode with Camera')}
+              >
+                <span className="hidden sm:inline">{t('Scan')}</span>
+              </Button>
               <select className="input w-full sm:w-44" value={catFilter ?? ''} onChange={(e) => setCatFilter(e.target.value ? +e.target.value : null)} aria-label={t('Category')}>
                 <option value="">{t('All categories')}</option>
                 {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
@@ -520,7 +654,7 @@ export default function Sales() {
           </div>
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-slate-500">
-              {t('{n} product(s) · Shift opened {time}', { n: filtered.length, time: fmtTime(shift.openedAt) })}
+              {t('{n} product(s) · Shift opened {time}', { n: totalProducts || filtered.length, time: fmtTime(shift.openedAt) })}
               <span className="ml-2 hidden text-[11px] text-slate-400 xl:inline">· F1 Search · F2 Hold · F4 Pay · F8 Clear</span>
             </span>
             <div className="flex items-center gap-2">
@@ -535,6 +669,14 @@ export default function Sales() {
                 </button>
               )}
               <span className="inline-flex items-center gap-1.5 text-slate-500"><Clock size={12} /> {t('Rate 1 USD = {rate} KHR', { rate: rate.toLocaleString() })}</span>
+              <button
+                type="button"
+                onClick={openCustomerDisplayWindow}
+                className="inline-flex min-h-9 items-center gap-1 rounded-lg px-2 font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                title={t('Open Customer Display')}
+              >
+                <Monitor size={13} /> <span className="hidden sm:inline">{t('Customer Display')}</span>
+              </button>
               <Link to="/shifts" className="inline-flex min-h-9 items-center gap-1 rounded-lg px-2 font-semibold text-emerald-700 hover:bg-emerald-50">
                 <Clock size={12} /> {t('My shift')}
               </Link>
@@ -551,7 +693,8 @@ export default function Sales() {
               <button className="mt-2 text-xs font-medium text-emerald-700" onClick={() => { setSearch(''); setCatFilter(null); }}>{t('Clear filters')}</button>
             </div>
           ) : (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5">
+            <>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5">
               {filtered.map((p) => {
                 const inCart = cart.find((i) => i.productId === p.id)?.qty ?? 0;
                 const low = p.stock <= p.minStock;
@@ -591,6 +734,14 @@ export default function Sales() {
                 );
               })}
             </div>
+              {products.length < totalProducts && online && (
+                <div className="mt-4 flex justify-center">
+                  <Button variant="secondary" size="sm" loading={loadingMore} onClick={loadMoreProducts}>
+                    {t('Load more')} ({products.length} / {totalProducts})
+                  </Button>
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -801,6 +952,12 @@ export default function Sales() {
           total={total} totalKhr={totalKhr} rate={rate}
           settings={settings}
           selectedCustomer={selectedCustomer}
+          cartSummary={{
+            items: cart.map((i) => ({ name: i.name, unitName: i.unitName, qty: i.qty, price: i.price })),
+            subtotal,
+            discount: discount + promoDiscount + loyaltyPointsRedeemed + couponDiscount,
+            tax,
+          }}
           onClose={() => setPayOpen(false)}
           onConfirm={completeSale}
         />
@@ -851,6 +1008,12 @@ export default function Sales() {
         </Modal>
       )}
       {receipt && <ReceiptModal receipt={receipt} settings={settings} onClose={() => setReceipt(null)} onNewSale={() => setReceipt(null)} />}
+      {scannerOpen && (
+        <BarcodeScannerModal
+          onDetected={(code) => processBarcode(code)}
+          onClose={() => setScannerOpen(false)}
+        />
+      )}
     </div>
   );
 }
@@ -890,8 +1053,10 @@ function OpenShiftScreen({ onOpen, error }: { onOpen: (usdAmt: number, khrAmt: n
 
 type PayMode = 'cash' | 'khqr' | 'card' | 'credit' | 'split';
 
-function PaymentModal({ total, totalKhr, rate, settings, selectedCustomer, onClose, onConfirm }: {
-  total: number; totalKhr: number; rate: number; settings?: any; selectedCustomer?: any; onClose: () => void;
+function PaymentModal({ total, totalKhr, rate, settings, selectedCustomer, cartSummary, onClose, onConfirm }: {
+  total: number; totalKhr: number; rate: number; settings?: any; selectedCustomer?: any;
+  cartSummary: { items: { name: string; unitName?: string | null; qty: number; price: number }[]; subtotal: number; discount: number; tax: number };
+  onClose: () => void;
   onConfirm: (payments: { method: string; currency: string; amount: number }[]) => Promise<void>;
 }) {
   const { t } = useI18n();
@@ -968,6 +1133,23 @@ function PaymentModal({ total, totalKhr, rate, settings, selectedCustomer, onClo
     amount: khqrCurrency === 'KHR' ? totalKhr : total / 100,
     billNumber: `POS-${Date.now().toString().slice(-6)}`,
   });
+
+  useEffect(() => {
+    broadcastCustomerDisplay({
+      type: 'CART_UPDATE',
+      shopName: settings?.shopName ?? 'VK Mart',
+      logoUrl: settings?.logoUrl ?? '/logo.png',
+      exchangeRate: rate,
+      items: cartSummary.items,
+      subtotal: cartSummary.subtotal,
+      discount: cartSummary.discount,
+      tax: cartSummary.tax,
+      total,
+      khqrPayload: mode === 'khqr' ? khqrPayload : null,
+      khqrCurrency,
+      khqrAmountLabel: mode === 'khqr' ? (khqrCurrency === 'KHR' ? khr(totalKhr) : usd(total)) : null,
+    });
+  }, [mode, khqrPayload, khqrCurrency, total, totalKhr, rate, settings, cartSummary]);
 
   return (
     <Modal

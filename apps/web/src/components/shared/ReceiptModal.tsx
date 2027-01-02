@@ -1,6 +1,8 @@
-import { Printer } from 'lucide-react';
-import { Button, Modal } from '@/components/ui';
-import { usd, khr } from '@/lib/format';
+import { useState } from 'react';
+import { Printer, Usb } from 'lucide-react';
+import { Button, ErrorBanner, Modal } from '@/components/ui';
+import { usd, khr, errMsg } from '@/lib/format';
+import { buildEscPosReceipt, isWebSerialSupported, printEscPosViaSerial } from '@/lib/escpos';
 import { useI18n } from '@/i18n';
 
 export function ReceiptBody({ receipt, settings }: { receipt: any; settings: any }) {
@@ -77,6 +79,29 @@ export default function ReceiptModal({ receipt, settings, onClose, onNewSale, cl
   receipt: any; settings: any; onClose: () => void; onNewSale?: () => void; closeLabel?: string;
 }) {
   const { t } = useI18n();
+  const [printingEscPos, setPrintingEscPos] = useState(false);
+  const [escPosErr, setEscPosErr] = useState('');
+  const hw = settings?.config?.hardware;
+  const showEscPos = isWebSerialSupported() && hw?.printerEnabled !== false && hw?.printerConnection === 'USB_ESC_POS';
+
+  const handleEscPos = async () => {
+    setPrintingEscPos(true);
+    setEscPosErr('');
+    try {
+      const hasCash = (receipt?.payments ?? []).some((p: any) => p.method === 'CASH');
+      const bytes = buildEscPosReceipt(receipt, settings, {
+        paperWidth: '80mm',
+        cut: hw?.paperCut !== false,
+        openDrawer: Boolean(hw?.openDrawerOnCash && hasCash),
+      });
+      await printEscPosViaSerial(bytes);
+    } catch (e) {
+      setEscPosErr(errMsg(e));
+    } finally {
+      setPrintingEscPos(false);
+    }
+  };
+
   return (
     <Modal
       title={t('Receipt')}
@@ -88,10 +113,16 @@ export default function ReceiptModal({ receipt, settings, onClose, onNewSale, cl
         <>
           <Button variant="secondary" onClick={onClose}>{closeLabel ?? t('Close')}</Button>
           {onNewSale && <Button onClick={onNewSale}>{t('New Sale')}</Button>}
+          {showEscPos && (
+            <Button variant="secondary" loading={printingEscPos} icon={<Usb size={15} />} onClick={handleEscPos}>
+              ESC/POS
+            </Button>
+          )}
           <Button icon={<Printer size={16} />} onClick={() => window.print()}>{t('Print receipt')}</Button>
         </>
       }
     >
+      {escPosErr && <div className="mb-3"><ErrorBanner message={escPosErr} /></div>}
       <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
         <ReceiptBody receipt={receipt} settings={settings} />
       </div>

@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Badge, Card, Field } from '@/components/ui';
+import { Badge, Button, Card, Field } from '@/components/ui';
 import { useOnlineStatus } from '@/hooks/useOnlineStatus';
-import { Monitor, Printer, ScanBarcode, Wifi } from 'lucide-react';
+import { openCustomerDisplayWindow } from '@/lib/customerDisplay';
+import { ExternalLink, Monitor, Printer, ScanBarcode, Wifi } from 'lucide-react';
 import type { SettingsFormState } from '../types';
 
 export function HardwareDevicesPanel({
@@ -140,6 +141,9 @@ export function HardwareDevicesPanel({
               />
               <div className="text-sm font-semibold text-slate-800">Enable pole / secondary display</div>
             </label>
+            <Button type="button" variant="secondary" size="sm" icon={<ExternalLink size={14} />} onClick={openCustomerDisplayWindow}>
+              Open Customer Display Window
+            </Button>
             <div className="grid grid-cols-2 gap-3">
               <Field label="Print retries">
                 <input

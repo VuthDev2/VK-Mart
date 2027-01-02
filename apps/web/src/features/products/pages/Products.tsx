@@ -2,10 +2,12 @@ import { useEffect, useState, type ChangeEvent } from 'react';
 import api from '@/services/api';
 import { Badge, Button, EmptyState, ErrorBanner, Field, Modal, PageHeader, Spinner } from '@/components/ui';
 import ProductImage from '@/components/shared/ProductImage';
+import { BarcodeScannerModal } from '@/components/shared/BarcodeScannerModal';
+import { BarcodeLabelModal, type LabelProduct } from '@/components/shared/BarcodeLabelModal';
 import { errMsg, usd, usdToCents } from '@/lib/format';
 import { csvToProductRows } from '@/lib/csv';
 import { useI18n } from '@/i18n';
-import { Plus, Search, Pencil, EyeOff, Package, Upload, Download } from 'lucide-react';
+import { Plus, Search, Pencil, EyeOff, Package, Upload, Download, Camera, Copy, RotateCcw, CheckSquare, Tag } from 'lucide-react';
 
 const emptyForm = { name: '', barcode: '', categoryId: '', price: '', cost: '', minStock: '5' };
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
@@ -19,6 +21,14 @@ export default function Products() {
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
   const [catFilter, setCatFilter] = useState('');
+  const [activeFilter, setActiveFilter] = useState<'true' | 'false' | 'all'>('true');
+  const [stockFilter, setStockFilter] = useState('');
+  const [sort, setSort] = useState('name_asc');
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [bulkCategory, setBulkCategory] = useState('');
+  const [bulkPct, setBulkPct] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -38,7 +48,10 @@ export default function Products() {
   const [unitsProd, setUnitsProd] = useState<any | null>(null);
   const [unitForm, setUnitForm] = useState({ unitName: '', qtyPerUnit: '6', price: '', barcode: '' });
   const [unitError, setUnitError] = useState('');
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [unitSaving, setUnitSaving] = useState(false);
+  const [labelTargets, setLabelTargets] = useState<LabelProduct[] | null>(null);
+  const [exchangeRate, setExchangeRate] = useState(4060);
 
   const openUnits = async (p: any) => {
     setUnitError('');
@@ -78,22 +91,45 @@ export default function Products() {
     setLoading(true); setError('');
     try {
       const p = await api.get('/products/page', {
-        params: { search: query || undefined, category: catFilter || undefined, page: targetPage, limit: PAGE_SIZE },
+        params: {
+          search: query || undefined,
+          category: catFilter || undefined,
+          active: activeFilter === 'all' ? undefined : activeFilter,
+          stockStatus: stockFilter || undefined,
+          sort,
+          page: targetPage,
+          limit: PAGE_SIZE,
+        },
       });
       setProducts(p.data.items ?? []);
       setTotal(p.data.total ?? 0);
       setPage(targetPage);
+      setSelectedIds([]);
     } catch (e) { setError(errMsg(e)); }
     finally { setLoading(false); }
   };
-  useEffect(() => { api.get('/categories').then((c) => setCategories(c.data)).catch((e) => setError(errMsg(e))); }, []);
+  useEffect(() => {
+    api.get('/categories').then((c) => setCategories(c.data)).catch((e) => setError(errMsg(e)));
+    api.get('/settings').then((s) => {
+      const r = parseFloat(s.data?.exchangeRate);
+      if (Number.isFinite(r) && r > 0) setExchangeRate(r);
+    }).catch(() => {});
+  }, []);
   useEffect(() => { const id = setTimeout(() => setQuery(search.trim()), 300); return () => clearTimeout(id); }, [search]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { load(1); }, [query, catFilter]);
+  useEffect(() => { load(1); }, [query, catFilter, activeFilter, stockFilter, sort]);
   const lastPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   const openAdd = () => {
     setForm(emptyForm); setFormError(''); setImageFile(null); setImagePreview(null); setRemoveImage(false);
+    setModal({ editing: null });
+  };
+  const openDuplicate = (p: any) => {
+    setForm({
+      name: `${p.name} (Copy)`, barcode: '', categoryId: p.categoryId ? String(p.categoryId) : '',
+      price: (p.price / 100).toFixed(2), cost: (p.cost / 100).toFixed(2), minStock: String(p.minStock),
+    });
+    setFormError(''); setImageFile(null); setImagePreview(null); setRemoveImage(false);
     setModal({ editing: null });
   };
   const openEdit = (p: any) => {
@@ -161,6 +197,56 @@ export default function Products() {
     try { await api.delete(`/products/${p.id}`); await load(page); } catch (e) { setError(errMsg(e)); }
   };
 
+  const reactivate = async (p: any) => {
+    try { await api.put(`/products/${p.id}`, { active: true }); await load(page); } catch (e) { setError(errMsg(e)); }
+  };
+
+  const toggleSelect = (id: number) => {
+    setSelectedIds((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
+  };
+  const allOnPageSelected = products.length > 0 && products.every((p) => selectedIds.includes(p.id));
+  const toggleSelectAll = () => {
+    setSelectedIds(allOnPageSelected ? [] : products.map((p) => p.id));
+  };
+
+  const runBulk = async (action: 'ACTIVATE' | 'DEACTIVATE' | 'SET_CATEGORY' | 'ADJUST_PRICE_PCT', extra: Record<string, unknown> = {}) => {
+    if (selectedIds.length === 0) return;
+    setBulkBusy(true); setError('');
+    try {
+      await api.post('/products/bulk', { ids: selectedIds, action, ...extra });
+      setBulkPct('');
+      await load(page);
+    } catch (e) { setError(errMsg(e)); }
+    finally { setBulkBusy(false); }
+  };
+
+  const exportCsv = async () => {
+    setExporting(true); setError('');
+    try {
+      const r = await api.get('/products', {
+        params: {
+          search: query || undefined,
+          category: catFilter || undefined,
+          active: activeFilter === 'all' ? undefined : activeFilter,
+          stockStatus: stockFilter || undefined,
+          sort,
+        },
+      });
+      const esc = (v: unknown) => `"${String(v ?? '').replaceAll('"', '""')}"`;
+      const header = 'name,barcode,category,price,cost,stock,minStock,active';
+      const lines = (r.data ?? []).map((p: any) => [
+        esc(p.name), esc(p.barcode ?? ''), esc(p.category?.name ?? ''),
+        (p.price / 100).toFixed(2), (p.cost / 100).toFixed(2), p.stock, p.minStock, p.active ? 'true' : 'false',
+      ].join(','));
+      const csv = [header, ...lines].join('\n');
+      const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+      const a = document.createElement('a');
+      a.href = url; a.download = `vk-mart-products-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) { setError(errMsg(e)); }
+    finally { setExporting(false); }
+  };
+
   const openImport = () => { setImportRows(null); setImportError(''); setImportResult(null); setImportOpen(true); };
 
   const pickCsv = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -201,23 +287,79 @@ export default function Products() {
         title={t('Products')}
         subtitle={t('Manage your product catalog, prices and barcodes')}
         actions={<>
+          <Button variant="secondary" loading={exporting} icon={<Download size={16} />} onClick={exportCsv}>{t('Export CSV')}</Button>
           <Button variant="secondary" icon={<Upload size={16} />} onClick={openImport}>{t('Import CSV')}</Button>
           <Button icon={<Plus size={16} />} onClick={openAdd}>{t('Add product')}</Button>
         </>}
       />
       <ErrorBanner message={error} />
 
-      <div className="card mb-5 p-4">
-        <div className="flex flex-col gap-3 sm:flex-row">
+      <div className="card mb-5 space-y-3 p-4">
+        <div className="flex flex-col gap-3 lg:flex-row">
           <div className="relative flex-1">
             <Search size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
             <input className="input pl-10" placeholder={t('Search by name or barcode...')} value={search} onChange={(e) => setSearch(e.target.value)} />
           </div>
-          <select className="input sm:w-52" value={catFilter} onChange={(e) => setCatFilter(e.target.value)} aria-label={t('Category')}>
+          <select className="input lg:w-44" value={catFilter} onChange={(e) => setCatFilter(e.target.value)} aria-label={t('Category')}>
             <option value="">{t('All categories')}</option>
             {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
+          <select className="input lg:w-36" value={activeFilter} onChange={(e) => setActiveFilter(e.target.value as any)} aria-label={t('Status')}>
+            <option value="true">{t('Active')}</option>
+            <option value="false">{t('Archived')}</option>
+            <option value="all">{t('All status')}</option>
+          </select>
+          <select className="input lg:w-36" value={stockFilter} onChange={(e) => setStockFilter(e.target.value)} aria-label={t('Stock')}>
+            <option value="">{t('All stock')}</option>
+            <option value="low">{t('Low stock')}</option>
+            <option value="out">{t('Out of stock')}</option>
+            <option value="in">{t('In stock')}</option>
+          </select>
+          <select className="input lg:w-44" value={sort} onChange={(e) => setSort(e.target.value)} aria-label={t('Sort')}>
+            <option value="name_asc">{t('Name (A–Z)')}</option>
+            <option value="stock_asc">{t('Stock (Low–High)')}</option>
+            <option value="price_desc">{t('Price (High–Low)')}</option>
+            <option value="price_asc">{t('Price (Low–High)')}</option>
+            <option value="newest">{t('Newest first')}</option>
+          </select>
         </div>
+
+        {selectedIds.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2.5 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-800">
+              <CheckSquare size={14} /> {t('{n} selected', { n: selectedIds.length })}
+            </span>
+            <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+              <select className="input h-8 w-40 py-1 text-xs" value={bulkCategory} onChange={(e) => setBulkCategory(e.target.value)} aria-label={t('Bulk category')}>
+                <option value="">{t('Uncategorized')}</option>
+                {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+              <Button size="sm" variant="secondary" disabled={bulkBusy} onClick={() => runBulk('SET_CATEGORY', { categoryId: bulkCategory ? +bulkCategory : null })}>
+                {t('Set category')}
+              </Button>
+              <div className="flex items-center gap-1">
+                <input
+                  className="input h-8 w-20 py-1 text-center text-xs"
+                  type="number"
+                  step="1"
+                  placeholder="+10%"
+                  value={bulkPct}
+                  onChange={(e) => setBulkPct(e.target.value)}
+                  aria-label={t('Price %')}
+                />
+                <Button size="sm" variant="secondary" disabled={bulkBusy || !bulkPct} onClick={() => runBulk('ADJUST_PRICE_PCT', { percent: +bulkPct })}>
+                  {t('Adjust %')}
+                </Button>
+              </div>
+              <Button size="sm" variant="secondary" disabled={bulkBusy} icon={<Tag size={13} />} onClick={() => setLabelTargets(products.filter((p) => selectedIds.includes(p.id)))}>
+                {t('Print Labels')}
+              </Button>
+              <Button size="sm" variant="secondary" disabled={bulkBusy} onClick={() => runBulk('ACTIVATE')}>{t('Activate')}</Button>
+              <Button size="sm" variant="danger" disabled={bulkBusy} onClick={() => runBulk('DEACTIVATE')}>{t('Deactivate')}</Button>
+              <button type="button" className="px-2 font-medium text-slate-500 hover:text-slate-800" onClick={() => setSelectedIds([])}>{t('Clear')}</button>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="card overflow-hidden">
@@ -230,42 +372,63 @@ export default function Products() {
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-slate-100 text-left text-xs text-slate-500">
-                  <th className="px-5 py-3 font-medium">{t('Product')}</th>
-                  <th className="px-5 py-3 font-medium">{t('Barcode')}</th>
-                  <th className="px-5 py-3 font-medium">{t('Category')}</th>
-                  <th className="px-5 py-3 text-right font-medium">{t('Price')}</th>
-                  <th className="px-5 py-3 text-right font-medium">{t('Cost')}</th>
-                  <th className="px-5 py-3 text-right font-medium">{t('Stock')}</th>
-                  <th className="px-5 py-3 text-right font-medium">{t('Actions')}</th>
+                  <th className="w-10 px-4 py-3">
+                    <input type="checkbox" className="h-4 w-4 accent-emerald-600" checked={allOnPageSelected} onChange={toggleSelectAll} aria-label={t('Select all')} />
+                  </th>
+                  <th className="px-4 py-3 font-medium">{t('Product')}</th>
+                  <th className="px-4 py-3 font-medium">{t('Barcode')}</th>
+                  <th className="px-4 py-3 font-medium">{t('Category')}</th>
+                  <th className="px-4 py-3 text-right font-medium">{t('Price')}</th>
+                  <th className="px-4 py-3 text-right font-medium">{t('Cost')}</th>
+                  <th className="px-4 py-3 text-right font-medium">{t('Stock')}</th>
+                  <th className="px-4 py-3 text-right font-medium">{t('Actions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-50">
-                {products.map((p) => (
-                  <tr key={p.id} className={`hover:bg-slate-50/60 ${p.active ? '' : 'opacity-50'}`}>
-                    <td className="px-5 py-3">
-                      <div className="flex items-center gap-3">
-                        <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-100 bg-white p-1">
-                          <ProductImage src={p.imageUrl} alt={p.name} className="h-full w-full object-contain" />
+                {products.map((p) => {
+                  const marginPct = p.price > 0 ? Math.round(((p.price - (p.cost ?? 0)) / p.price) * 100) : 0;
+                  return (
+                    <tr key={p.id} className={`hover:bg-slate-50/60 ${p.active ? '' : 'bg-slate-50/50 opacity-60'}`}>
+                      <td className="px-4 py-3">
+                        <input type="checkbox" className="h-4 w-4 accent-emerald-600" checked={selectedIds.includes(p.id)} onChange={() => toggleSelect(p.id)} aria-label={`Select ${p.name}`} />
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-3">
+                          <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-100 bg-white p-1">
+                            <ProductImage src={p.imageUrl} alt={p.name} className="h-full w-full object-contain" />
+                          </div>
+                          <div>
+                            <div className="font-medium text-slate-900">{p.name}</div>
+                            {!p.active && <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">{t('Archived')}</span>}
+                          </div>
                         </div>
-                        <span className="font-medium text-slate-900">{p.name}</span>
-                      </div>
-                    </td>
-                    <td className="whitespace-nowrap px-5 py-3 font-mono text-xs text-slate-500">{p.barcode ?? '—'}</td>
-                    <td className="whitespace-nowrap px-5 py-3 text-slate-600">{p.category?.name ?? t('Uncategorized')}</td>
-                    <td className="whitespace-nowrap px-5 py-3 text-right font-semibold text-emerald-700">{usd(p.price)}</td>
-                    <td className="whitespace-nowrap px-5 py-3 text-right text-slate-500">{usd(p.cost)}</td>
-                    <td className="whitespace-nowrap px-5 py-3 text-right">
-                      <Badge tone={p.stock <= p.minStock ? 'amber' : 'slate'}>{p.stock}</Badge>
-                    </td>
-                    <td className="whitespace-nowrap px-5 py-3 text-right">
-                      <div className="inline-flex items-center gap-1">
-                        <button onClick={() => openUnits(p)} className="rounded-lg px-2 py-1 text-xs font-semibold text-sky-700 hover:bg-sky-50" title="Pack / Case Units">Units ({(p.units ?? []).length})</button>
-                        <button onClick={() => openEdit(p)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800" title={t('Edit')}><Pencil size={15} /></button>
-                        {p.active && <button onClick={() => deactivate(p)} className="rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600" title={t('Deactivate')}><EyeOff size={15} /></button>}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-500">{p.barcode ?? '—'}</td>
+                      <td className="whitespace-nowrap px-4 py-3 text-slate-600">{p.category?.name ?? t('Uncategorized')}</td>
+                      <td className="whitespace-nowrap px-4 py-3 text-right">
+                        <div className="font-semibold text-emerald-700">{usd(p.price)}</div>
+                        <div className="text-[10px] text-slate-400">{marginPct}% margin</div>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 text-right text-slate-500">{usd(p.cost)}</td>
+                      <td className="whitespace-nowrap px-4 py-3 text-right">
+                        <Badge tone={p.stock <= 0 ? 'red' : p.stock <= p.minStock ? 'amber' : 'slate'}>{p.stock}</Badge>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          <button onClick={() => openUnits(p)} className="rounded-lg px-2 py-1 text-xs font-semibold text-sky-700 hover:bg-sky-50" title="Pack / Case Units">Units ({(p.units ?? []).length})</button>
+                          <button onClick={() => setLabelTargets([p])} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700" title={t('Print Labels')}><Tag size={14} /></button>
+                          <button onClick={() => openDuplicate(p)} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700" title={t('Duplicate')}><Copy size={14} /></button>
+                          <button onClick={() => openEdit(p)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800" title={t('Edit')}><Pencil size={15} /></button>
+                          {p.active ? (
+                            <button onClick={() => deactivate(p)} className="rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600" title={t('Deactivate')}><EyeOff size={15} /></button>
+                          ) : (
+                            <button onClick={() => reactivate(p)} className="rounded-lg p-2 text-emerald-600 hover:bg-emerald-50" title={t('Reactivate')}><RotateCcw size={15} /></button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -320,7 +483,10 @@ export default function Products() {
               </Field>
             </div>
             <Field label={t('Barcode')} hint={t('Must be unique. Scanned at the POS.')}>
-              <input className="input font-mono" placeholder="8850000100011" value={form.barcode} onChange={(e) => setForm({ ...form, barcode: e.target.value })} />
+              <div className="flex gap-2">
+                <input className="input font-mono" placeholder="8850000100011" value={form.barcode} onChange={(e) => setForm({ ...form, barcode: e.target.value })} />
+                <Button type="button" variant="secondary" icon={<Camera size={15} />} onClick={() => setScannerOpen(true)} title={t('Scan Barcode with Camera')} aria-label={t('Scan Barcode with Camera')} />
+              </div>
             </Field>
             <Field label={t('Category')}>
               <select className="input" value={form.categoryId} onChange={(e) => setForm({ ...form, categoryId: e.target.value })}>
@@ -429,6 +595,19 @@ export default function Products() {
             </form>
           </div>
         </Modal>
+      )}
+      {labelTargets && (
+        <BarcodeLabelModal
+          products={labelTargets}
+          exchangeRate={exchangeRate}
+          onClose={() => setLabelTargets(null)}
+        />
+      )}
+      {scannerOpen && (
+        <BarcodeScannerModal
+          onDetected={(code) => setForm((f: any) => ({ ...f, barcode: code }))}
+          onClose={() => setScannerOpen(false)}
+        />
       )}
     </div>
   );

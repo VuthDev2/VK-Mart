@@ -7,6 +7,7 @@ import { Spinner } from '@/components/ui';
 const Login = lazy(() => import('@/features/auth/pages/Login'));
 const Dashboard = lazy(() => import('@/features/dashboard/pages/Dashboard'));
 const Sales = lazy(() => import('@/features/pos/pages/Sales'));
+const CustomerDisplay = lazy(() => import('@/features/pos/pages/CustomerDisplay'));
 const SalesHistory = lazy(() => import('@/features/sales/pages/SalesHistory'));
 const Products = lazy(() => import('@/features/products/pages/Products'));
 const Inventory = lazy(() => import('@/features/inventory/pages/Inventory'));
@@ -42,6 +43,7 @@ export default function App() {
         <Route path="/login" element={token ? <Navigate to="/" replace /> : <Login />} />
         <Route path="/" element={<Protected path="/"><Dashboard /></Protected>} />
         <Route path="/pos" element={<Protected path="/pos"><Sales /></Protected>} />
+        <Route path="/customer-display" element={token ? <CustomerDisplay /> : <Navigate to="/login" replace />} />
         <Route path="/sales-history" element={<Protected path="/sales-history"><SalesHistory /></Protected>} />
         <Route path="/products" element={<Protected path="/products"><Products /></Protected>} />
         <Route path="/inventory" element={<Protected path="/inventory"><Inventory /></Protected>} />

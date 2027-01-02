@@ -1,7 +1,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+
+const execFileAsync = promisify(execFile);
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository } from 'typeorm';
 import { Setting } from './entities/setting.entity';
@@ -100,20 +104,22 @@ export const DEFAULT_SETTINGS_CONFIG = {
 function mergeConfig(stored: any): typeof DEFAULT_SETTINGS_CONFIG {
   const s = stored && typeof stored === 'object' ? stored : {};
   return {
-    store: { ...DEFAULT_SETTINGS_CONFIG.store, ...(s.store ?? {}) },
-    tax: { ...DEFAULT_SETTINGS_CONFIG.tax, ...(s.tax ?? {}) },
-    currency: { ...DEFAULT_SETTINGS_CONFIG.currency, ...(s.currency ?? {}) },
-    payments: { ...DEFAULT_SETTINGS_CONFIG.payments, ...(s.payments ?? {}) },
-    shifts: { ...DEFAULT_SETTINGS_CONFIG.shifts, ...(s.shifts ?? {}) },
-    hardware: { ...DEFAULT_SETTINGS_CONFIG.hardware, ...(s.hardware ?? {}) },
-    security: { ...DEFAULT_SETTINGS_CONFIG.security, ...(s.security ?? {}) },
-    backups: { ...DEFAULT_SETTINGS_CONFIG.backups, ...(s.backups ?? {}) },
+    store: { ...DEFAULT_SETTINGS_CONFIG.store, ...s.store },
+    tax: { ...DEFAULT_SETTINGS_CONFIG.tax, ...s.tax },
+    currency: { ...DEFAULT_SETTINGS_CONFIG.currency, ...s.currency },
+    payments: { ...DEFAULT_SETTINGS_CONFIG.payments, ...s.payments },
+    shifts: { ...DEFAULT_SETTINGS_CONFIG.shifts, ...s.shifts },
+    hardware: { ...DEFAULT_SETTINGS_CONFIG.hardware, ...s.hardware },
+    security: { ...DEFAULT_SETTINGS_CONFIG.security, ...s.security },
+    backups: { ...DEFAULT_SETTINGS_CONFIG.backups, ...s.backups },
   };
 }
 
 @Injectable()
-export class SettingsService implements OnModuleInit {
+export class SettingsService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(SettingsService.name);
+  private backupTimer: NodeJS.Timeout | null = null;
+  private backupRunning = false;
 
   constructor(
     @InjectRepository(Setting) private repo: Repository<Setting>,
@@ -127,6 +133,70 @@ export class SettingsService implements OnModuleInit {
       await this.ds.query(`ALTER TABLE settings ADD COLUMN IF NOT EXISTS config JSONB NOT NULL DEFAULT '{}'::jsonb`);
     } catch (e: any) {
       this.logger.warn(`Settings schema check skipped: ${e.message}`);
+    }
+    if (process.env.NODE_ENV !== 'test') {
+      this.backupTimer = setInterval(() => {
+        void this.checkScheduledBackup();
+      }, 60_000);
+      this.backupTimer.unref?.();
+    }
+  }
+
+  onModuleDestroy() {
+    if (this.backupTimer) {
+      clearInterval(this.backupTimer);
+      this.backupTimer = null;
+    }
+  }
+
+  private getBackupDir(): string {
+    const candidates = [
+      path.resolve(process.cwd(), 'backups'),
+      path.resolve(process.cwd(), '..', '..', 'backups'),
+    ];
+    for (const c of candidates) {
+      if (fs.existsSync(c)) return c;
+    }
+    const target = fs.existsSync(path.resolve(process.cwd(), 'apps', 'api'))
+      ? path.resolve(process.cwd(), 'backups')
+      : path.resolve(process.cwd(), '..', '..', 'backups');
+    fs.mkdirSync(target, { recursive: true });
+    return target;
+  }
+
+  private phnomPenhDateAndTime(d = new Date()): { date: string; time: string } {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Phnom_Penh',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(d);
+    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '00';
+    return {
+      date: `${get('year')}-${get('month')}-${get('day')}`,
+      time: `${get('hour')}:${get('minute')}`,
+    };
+  }
+
+  private async checkScheduledBackup() {
+    if (this.backupRunning) return;
+    try {
+      const s = await this.get();
+      const cfg = s.config?.backups;
+      if (!cfg?.autoDailyEnabled || !cfg?.autoDailyTime) return;
+      const now = this.phnomPenhDateAndTime(new Date());
+      if (now.time < cfg.autoDailyTime) return;
+      if (cfg.lastBackupAt) {
+        const last = this.phnomPenhDateAndTime(new Date(cfg.lastBackupAt));
+        if (last.date === now.date) return;
+      }
+      await this.createBackup(null);
+      this.logger.log('Automated daily database backup completed.');
+    } catch (e: any) {
+      this.logger.warn(`Automated daily backup skipped: ${e?.message ?? e}`);
     }
   }
 
@@ -228,9 +298,99 @@ export class SettingsService implements OnModuleInit {
     return { ok: true, printedAt, paperWidth, mode, message: `Test receipt queued for ${paperWidth} thermal printer.` };
   }
 
+  async listBackups() {
+    const dir = this.getBackupDir();
+    const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    const files = await Promise.all(
+      entries
+        .filter((e) => e.isFile() && e.name.endsWith('.sql'))
+        .map(async (e) => {
+          const stat = await fs.promises.stat(path.join(dir, e.name));
+          return {
+            filename: e.name,
+            sizeBytes: stat.size,
+            createdAt: stat.mtime.toISOString(),
+          };
+        }),
+    );
+    return files.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async createBackup(userId: number | null = null) {
+    if (this.backupRunning) {
+      throw new BadRequestException('A database backup is already in progress.');
+    }
+    this.backupRunning = true;
+    try {
+      const dir = this.getBackupDir();
+      const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
+      const dbName = process.env.DATABASE_NAME ?? 'retailpoint';
+      const filename = `${dbName}-${stamp}.sql`;
+      const outFile = path.join(dir, filename);
+
+      try {
+        await execFileAsync(
+          'pg_dump',
+          [
+            '-h', process.env.DATABASE_HOST ?? '127.0.0.1',
+            '-p', process.env.DATABASE_PORT ?? '5432',
+            '-U', process.env.DATABASE_USER ?? 'macos',
+            '-d', dbName,
+            '--no-owner',
+            '--no-privileges',
+            '-f', outFile,
+          ],
+          { env: { ...process.env, PGPASSWORD: process.env.DATABASE_PASSWORD ?? '' }, timeout: 60_000 },
+        );
+      } catch (err: any) {
+        if (fs.existsSync(outFile)) fs.promises.unlink(outFile).catch(() => {});
+        const detail = err?.code === 'ENOENT'
+          ? 'pg_dump is not installed on the API host. Install PostgreSQL client tools or run "npm run db:backup" on the database host.'
+          : (err?.stderr || err?.message || 'pg_dump failed');
+        throw new BadRequestException(detail);
+      }
+
+      const stat = await fs.promises.stat(outFile);
+      const lastBackupAt = new Date().toISOString();
+      const s = await this.get();
+      s.config = mergeConfig({
+        ...s.config,
+        backups: { ...s.config.backups, lastBackupAt },
+      });
+      await this.repo.save(s);
+
+      await this.audit.log(userId, 'SETTINGS_BACKUP_CREATED', `settings:${s.id}`, null, {
+        filename,
+        sizeBytes: stat.size,
+        lastBackupAt,
+      });
+
+      return {
+        filename,
+        sizeBytes: stat.size,
+        createdAt: stat.mtime.toISOString(),
+        lastBackupAt,
+      };
+    } finally {
+      this.backupRunning = false;
+    }
+  }
+
+  getBackupFilePath(filename: string): string {
+    if (!/^[A-Za-z0-9._-]+\.sql$/.test(filename)) {
+      throw new BadRequestException('Invalid backup filename');
+    }
+    const dir = this.getBackupDir();
+    const full = path.resolve(dir, filename);
+    if (!full.startsWith(path.resolve(dir) + path.sep) || !fs.existsSync(full)) {
+      throw new NotFoundException('Backup file not found');
+    }
+    return full;
+  }
+
   async history() {
     const rows = await this.auditRepo.find({
-      where: { action: In(['SETTINGS_UPDATED', 'SETTINGS_LOGO_UPDATED', 'SETTINGS_TEST_PRINT']) },
+      where: { action: In(['SETTINGS_UPDATED', 'SETTINGS_LOGO_UPDATED', 'SETTINGS_TEST_PRINT', 'SETTINGS_BACKUP_CREATED']) },
       relations: ['user'],
       order: { createdAt: 'DESC' },
       take: 30,

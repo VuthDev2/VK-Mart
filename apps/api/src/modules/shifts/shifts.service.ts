@@ -2,7 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException,
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Shift, ShiftStatus } from './entities/shift.entity';
-import { Sale, Payment, PaymentMethod, Currency } from '../sales/entities/sale.entity';
+import { Sale, PaymentMethod, Currency } from '../sales/entities/sale.entity';
 import { Refund } from '../refunds/entities/refund.entity';
 import { PettyCashExpense } from '../accounting/entities/petty-cash-expense.entity';
 

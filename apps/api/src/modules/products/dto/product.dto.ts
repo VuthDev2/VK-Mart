@@ -1,4 +1,4 @@
-import { ArrayMaxSize, IsArray, IsBoolean, IsInt, IsNotEmpty, IsOptional, IsString, MaxLength, Min } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, MaxLength, Min } from 'class-validator';
 
 export class CreateProductDto {
   @IsString()
@@ -104,4 +104,28 @@ export class ImportProductsDto {
   @IsArray()
   @ArrayMaxSize(500)
   rows: Record<string, unknown>[];
+}
+
+export class BulkProductsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(500)
+  @IsInt({ each: true })
+  ids: number[];
+
+  @IsIn(['ACTIVATE', 'DEACTIVATE', 'SET_CATEGORY', 'ADJUST_PRICE_PCT', 'SET_MIN_STOCK'])
+  action: 'ACTIVATE' | 'DEACTIVATE' | 'SET_CATEGORY' | 'ADJUST_PRICE_PCT' | 'SET_MIN_STOCK';
+
+  @IsOptional()
+  @IsInt()
+  categoryId?: number | null;
+
+  @IsOptional()
+  @IsNumber()
+  percent?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  minStock?: number;
 }

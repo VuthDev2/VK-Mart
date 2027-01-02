@@ -1,4 +1,6 @@
-import { BadRequestException, Body, Controller, Get, Patch, Post, Put, Request, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import * as fs from 'node:fs';
+import type { Response } from 'express';
+import { BadRequestException, Body, Controller, Get, Param, Patch, Post, Put, Request, Res, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { SettingsService, isAllowedLogoImage } from './settings.service';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
@@ -57,5 +59,29 @@ export class SettingsController {
   @Roles('OWNER')
   history() {
     return this.svc.history();
+  }
+
+  @Get('backups')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('OWNER')
+  listBackups() {
+    return this.svc.listBackups();
+  }
+
+  @Post('backups')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('OWNER')
+  createBackup(@Request() req: any) {
+    return this.svc.createBackup(req.user?.id ?? null);
+  }
+
+  @Get('backups/:filename/download')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('OWNER')
+  downloadBackup(@Param('filename') filename: string, @Res() res: Response) {
+    const filePath = this.svc.getBackupFilePath(filename);
+    res.setHeader('Content-Type', 'application/sql; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    fs.createReadStream(filePath).pipe(res);
   }
 }

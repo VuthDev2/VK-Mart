@@ -25,15 +25,16 @@ A full-stack web-based Point of Sale (POS) and inventory management system desig
 ## Features
 
 ### Point of Sale & Shifts
-- **Checkout & Barcode Scanning**: Fast item lookup by barcode or search, persistent cart state, and automatic tax/subtotal calculation.
-- **Dual-Currency & Payments**: Supports **Cash**, **KHQR**, **Card**, and **Split** payments in USD and KHR, with automatic change calculation (KHR rounded to the nearest 100).
-- **Receipts, Refunds & Voids**: Printable/reprintable receipts, full or partial refunds (with refund method and currency), and sale voids. Cash refunds update the shift drawer in the currency paid.
-- **Shift Management**: Open and close cashier shifts with backend ownership checks and cash reconciliation.
+- **Checkout & Barcode Scanning**: Fast item lookup by USB scanner, embedded weight/price scale barcodes, camera barcode scanner (`BarcodeDetector`), or search; persistent cart state, held/parked sales, offline sale retry queue, and automatic tax/subtotal calculation.
+- **Dual-Currency & Payments**: Supports **Cash**, **KHQR** (EMVCo Bakong QR generator), **Card**, **Store Credit**, and **Split** payments in USD and KHR, with automatic change calculation (KHR rounded to the nearest 100).
+- **Promotions, Coupons & Loyalty**: Automatic promotions (`BUY_X_GET_Y`, `PERCENT_OFF`, `BUNDLE_PRICE`), coupon validation, and customer loyalty points & store credit.
+- **Receipts, Refunds & Voids**: Printable/reprintable receipts (browser print + WebSerial ESC/POS thermal receipt output), full or partial refunds (with refund method and currency), and sale voids. Cash refunds update the shift drawer in the currency paid.
+- **Shift Management**: Open and close cashier shifts with backend ownership checks, petty cash expense tracking, and cash reconciliation.
 
 ### Inventory & Purchasing
-- **Catalog Management**: Products and categories with image uploads and bulk CSV import.
-- **Stock Control**: Stock adjustments, a physical stock count screen, movement history tracking, and low-stock alerts.
-- **Suppliers & Purchase Orders**: Manage suppliers, create purchase orders, and receive stock directly into inventory.
+- **Catalog Management**: Products, multi-unit UOM pricing, and categories with image uploads and bulk CSV import.
+- **Stock Control**: Stock adjustments, a physical stock count screen, batch/expiry tracking (FEFO), movement history tracking, and low-stock alerts.
+- **Suppliers & Purchase Orders**: Manage suppliers, create purchase orders, record supplier AP payments, and receive stock directly into inventory.
 
 ### Reporting & Administration
 - **Reports & Analytics**: Dashboard overview, X/Z shift reports, sales by product and cashier, and CSV export.
@@ -267,10 +268,5 @@ Use the seeded owner account to sign in for the first time:
 
 Planned enhancements for future releases:
 
-- Held / parked sales
-- Coupons and promotional discounts
-- Customer loyalty points
-- Offline sale retry queue (cart persistence is already in `localStorage`)
-- Real KHQR / card payment gateway integration (payments are recorded manually today)
-- Thermal receipt printer driver (receipts print through the browser today)
-- Camera or Bluetooth barcode scanning (USB keyboard scanners work today)
+- Live Bakong / bank API payment webhook verification (KHQR QR generation is active; payment confirmation is manual today)
+- Native desktop/mobile thermal printer spooler & Bluetooth barcode scanner bridge (browser print, WebSerial ESC/POS, USB scanners, and `BarcodeDetector` camera scanning are supported today)

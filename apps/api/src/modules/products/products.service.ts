@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -29,28 +29,48 @@ export class ProductsService {
     private audit: AuditService,
   ) {}
 
-  private query(q?: { search?: string; category?: number; active?: string }) {
+  private query(q?: { search?: string; category?: number; active?: string; stockStatus?: string }) {
     const qb = this.repo.createQueryBuilder('p')
       .leftJoinAndSelect('p.category', 'c')
       .leftJoinAndSelect('p.units', 'u');
     if (q?.search) {
-      qb.where('(p.name ILIKE :s OR p.barcode ILIKE :b)', { s: `%${q.search}%`, b: `%${q.search}%` });
+      qb.andWhere('(p.name ILIKE :s OR p.barcode ILIKE :b OR u.barcode ILIKE :b)', { s: `%${q.search}%`, b: `%${q.search}%` });
     }
     if (q?.category) qb.andWhere('p.categoryId = :c', { c: Number(q.category) });
-    if (q?.active !== undefined) qb.andWhere('p.active = :a', { a: q.active === 'true' });
+    if (q?.active === 'true' || q?.active === 'false') {
+      qb.andWhere('p.active = :a', { a: q.active === 'true' });
+    }
+    if (q?.stockStatus === 'low') {
+      qb.andWhere('p.stock > 0 AND p.stock <= p.minStock');
+    } else if (q?.stockStatus === 'out') {
+      qb.andWhere('p.stock = 0');
+    } else if (q?.stockStatus === 'in') {
+      qb.andWhere('p.stock > p.minStock');
+    }
     return qb;
   }
 
-  findAll(q?: { search?: string; category?: number; active?: string }) {
-    return this.query(q).orderBy('p.name', 'ASC').getMany();
+  private applySort(qb: ReturnType<Repository<Product>['createQueryBuilder']>, sort?: string) {
+    switch (sort) {
+      case 'name_desc': return qb.orderBy('p.name', 'DESC');
+      case 'price_asc': return qb.orderBy('p.price', 'ASC').addOrderBy('p.name', 'ASC');
+      case 'price_desc': return qb.orderBy('p.price', 'DESC').addOrderBy('p.name', 'ASC');
+      case 'stock_asc': return qb.orderBy('p.stock', 'ASC').addOrderBy('p.name', 'ASC');
+      case 'stock_desc': return qb.orderBy('p.stock', 'DESC').addOrderBy('p.name', 'ASC');
+      case 'newest': return qb.orderBy('p.id', 'DESC');
+      default: return qb.orderBy('p.name', 'ASC');
+    }
   }
 
-  /** One page of products for the catalog screen. */
-  async findPage(q: { search?: string; category?: number; active?: string; page?: string; limit?: string }) {
+  findAll(q?: { search?: string; category?: number; active?: string; stockStatus?: string; sort?: string }) {
+    return this.applySort(this.query(q), q?.sort).getMany();
+  }
+
+  /** One page of products for the catalog and POS screens. */
+  async findPage(q: { search?: string; category?: number; active?: string; stockStatus?: string; sort?: string; page?: string; limit?: string }) {
     const page = Math.max(1, parseInt(String(q?.page ?? '1'), 10) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(String(q?.limit ?? '25'), 10) || 25));
-    const [items, total] = await this.query(q)
-      .orderBy('p.name', 'ASC')
+    const [items, total] = await this.applySort(this.query(q), q?.sort)
       .skip((page - 1) * limit)
       .take(limit)
       .getManyAndCount();
@@ -58,7 +78,18 @@ export class ProductsService {
   }
 
   findOne(id: number) { return this.repo.findOne({ where: { id }, relations: ['category', 'units'] }); }
-  findByBarcode(bc: string) { return this.repo.findOne({ where: { barcode: bc }, relations: ['category', 'units'] }); }
+
+  async findByBarcode(bc: string) {
+    const code = String(bc ?? '').trim();
+    if (!code) return null;
+    const direct = await this.repo.findOne({ where: { barcode: code }, relations: ['category', 'units'] });
+    if (direct) return direct;
+    const unit = await this.unitRepo.findOne({ where: { barcode: code, active: true } });
+    if (!unit) return null;
+    const prod = await this.repo.findOne({ where: { id: unit.productId }, relations: ['category', 'units'] });
+    if (!prod) return null;
+    return { ...prod, matchedUnit: unit };
+  }
 
   listUnits(productId: number) {
     return this.unitRepo.find({ where: { productId }, order: { qtyPerUnit: 'ASC' } });
@@ -187,6 +218,45 @@ export class ProductsService {
   }
 
   lowStock() { return this.repo.createQueryBuilder('p').where('p.stock <= p.minStock AND p.active = true').orderBy('p.stock', 'ASC').getMany(); }
+
+  async bulkAction(
+    dto: { ids: number[]; action: string; categoryId?: number | null; percent?: number; minStock?: number },
+    userId: number | null = null,
+  ) {
+    const ids = [...new Set((dto.ids ?? []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    if (ids.length === 0) throw new BadRequestException('Select at least one product');
+
+    const rows = await this.repo.findBy({ id: In(ids) });
+    if (rows.length === 0) throw new BadRequestException('No matching products found');
+
+    if (dto.action === 'ACTIVATE' || dto.action === 'DEACTIVATE') {
+      const active = dto.action === 'ACTIVATE';
+      await this.repo.update(ids, { active });
+    } else if (dto.action === 'SET_CATEGORY') {
+      await this.repo.update(ids, { categoryId: dto.categoryId ?? null });
+    } else if (dto.action === 'SET_MIN_STOCK') {
+      const minStock = Math.max(0, Math.round(Number(dto.minStock ?? 0)));
+      await this.repo.update(ids, { minStock });
+    } else if (dto.action === 'ADJUST_PRICE_PCT') {
+      const pct = Number(dto.percent ?? 0);
+      if (!Number.isFinite(pct) || pct <= -100 || pct > 500) {
+        throw new BadRequestException('Price adjustment percentage must be between -99% and +500%');
+      }
+      for (const r of rows) {
+        const nextPrice = Math.max(0, Math.round(r.price * (1 + pct / 100)));
+        await this.repo.update(r.id, { price: nextPrice });
+      }
+    } else {
+      throw new BadRequestException('Unsupported bulk action');
+    }
+
+    await this.audit.log(userId, 'PRODUCTS_BULK_UPDATED', `products:${ids.length}`, null, {
+      action: dto.action,
+      count: rows.length,
+      ids,
+    });
+    return { ok: true, updated: rows.length };
+  }
 
   /**
    * Bulk import from CSV rows. Prices and costs are decimal USD values
